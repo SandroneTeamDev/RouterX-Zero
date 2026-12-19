@@ -12,7 +12,7 @@ pub mod sse;
 
 pub use sse::{SseEvent, SseParser};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
@@ -60,7 +60,10 @@ pub mod chat {
     }
 
     pub fn messages(req: &Value) -> Vec<Value> {
-        req.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        req.get("messages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn max_tokens(req: &Value) -> Option<u64> {
@@ -303,7 +306,11 @@ pub fn canonical_from_chat(req: &Value) -> CanonicalRequest {
     let mut system: Option<String> = None;
     let mut msgs = Vec::new();
     for m in chat::messages(req) {
-        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user").to_string();
+        let role = m
+            .get("role")
+            .and_then(|v| v.as_str())
+            .unwrap_or("user")
+            .to_string();
         let text = chat::text_of_message(&m);
         if role == "system" {
             match &mut system {
@@ -314,7 +321,10 @@ pub fn canonical_from_chat(req: &Value) -> CanonicalRequest {
                 None => system = Some(text),
             }
         } else {
-            msgs.push(CanonicalMessage { role, content: text });
+            msgs.push(CanonicalMessage {
+                role,
+                content: text,
+            });
         }
     }
     CanonicalRequest {
@@ -330,11 +340,18 @@ pub fn canonical_from_chat(req: &Value) -> CanonicalRequest {
 
 /// Build a canonical request from a Messages body.
 pub fn canonical_from_messages(req: &Value) -> CanonicalRequest {
-    let mut system = req.get("system").map(content_to_text).filter(|s| !s.is_empty());
+    let mut system = req
+        .get("system")
+        .map(content_to_text)
+        .filter(|s| !s.is_empty());
     let mut msgs = Vec::new();
     if let Some(arr) = req.get("messages").and_then(|v| v.as_array()) {
         for m in arr {
-            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user").to_string();
+            let role = m
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("user")
+                .to_string();
             let text = content_to_text(m.get("content").unwrap_or(&Value::Null));
             if role == "system" {
                 match &mut system {
@@ -345,7 +362,10 @@ pub fn canonical_from_messages(req: &Value) -> CanonicalRequest {
                     None => system = Some(text),
                 }
             } else {
-                msgs.push(CanonicalMessage { role, content: text });
+                msgs.push(CanonicalMessage {
+                    role,
+                    content: text,
+                });
             }
         }
     }
@@ -391,7 +411,10 @@ pub fn canonical_from_responses(req: &Value) -> CanonicalRequest {
                         None => system = Some(text),
                     }
                 } else {
-                    msgs.push(CanonicalMessage { role: role.to_string(), content: text });
+                    msgs.push(CanonicalMessage {
+                        role: role.to_string(),
+                        content: text,
+                    });
                 }
             }
         }

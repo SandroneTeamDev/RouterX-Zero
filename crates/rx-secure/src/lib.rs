@@ -95,7 +95,13 @@ pub fn encrypt(plaintext: &[u8], password: &str) -> Result<Vec<u8>, BackupError>
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| BackupError::Crypto)?;
     let nonce_ref = Nonce::try_from(nonce.as_slice()).map_err(|_| BackupError::Crypto)?;
     let ct = cipher
-        .encrypt(&nonce_ref, Payload { msg: plaintext, aad: &header })
+        .encrypt(
+            &nonce_ref,
+            Payload {
+                msg: plaintext,
+                aad: &header,
+            },
+        )
         .map_err(|_| BackupError::Crypto)?;
     let mut out = header;
     out.extend_from_slice(&ct);
@@ -138,12 +144,21 @@ pub fn decrypt(backup: &[u8], password: &str) -> Result<Vec<u8>, BackupError> {
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| BackupError::Crypto)?;
     let nonce_ref = Nonce::try_from(nonce).map_err(|_| BackupError::Crypto)?;
     cipher
-        .decrypt(&nonce_ref, Payload { msg: body, aad: header })
+        .decrypt(
+            &nonce_ref,
+            Payload {
+                msg: body,
+                aad: header,
+            },
+        )
         .map_err(|_| BackupError::BadPassword)
 }
 
 /// Serialize a JSON value into an `.rxbk` envelope.
-pub fn encrypt_json<T: serde::Serialize>(value: &T, password: &str) -> Result<Vec<u8>, BackupError> {
+pub fn encrypt_json<T: serde::Serialize>(
+    value: &T,
+    password: &str,
+) -> Result<Vec<u8>, BackupError> {
     let json = serde_json::to_vec(value)?;
     encrypt(&json, password)
 }
@@ -191,12 +206,18 @@ mod tests {
         assert_eq!(&enc[..4], b"RXBK");
         let dec = decrypt(&enc, "hunter2").unwrap();
         assert_eq!(dec, payload);
-        assert!(matches!(decrypt(&enc, "wrong"), Err(BackupError::BadPassword)));
+        assert!(matches!(
+            decrypt(&enc, "wrong"),
+            Err(BackupError::BadPassword)
+        ));
 
         let mut bad = enc.clone();
         let last = bad.len() - 1;
         bad[last] ^= 0x01;
-        assert!(matches!(decrypt(&bad, "hunter2"), Err(BackupError::BadPassword)));
+        assert!(matches!(
+            decrypt(&bad, "hunter2"),
+            Err(BackupError::BadPassword)
+        ));
     }
 
     #[test]

@@ -52,8 +52,7 @@ pub fn default_data_dir() -> PathBuf {
     }
     if cfg!(target_os = "macos") {
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home)
-                .join("Library/Application Support/RouterX-Zero");
+            return PathBuf::from(home).join("Library/Application Support/RouterX-Zero");
         }
     }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
-use rx_core::storage::{default_data_dir, Store};
+use rx_core::storage::{Store, default_data_dir};
 use rx_gateway::AppState;
 
 #[derive(Parser)]
@@ -54,7 +54,10 @@ fn main() {
             println!("listen   : {}:{}", cfg.server.host, cfg.server.port);
             println!("providers: {}", cfg.providers.len());
             println!("groups   : {}", cfg.groups.len());
-            println!("auth key : {}...", &cfg.server.auth_key.chars().take(8).collect::<String>());
+            println!(
+                "auth key : {}...",
+                &cfg.server.auth_key.chars().take(8).collect::<String>()
+            );
         }
         Cmd::GenKey => {
             println!("{}", rx_core::storage::new_secret("rx-"));
@@ -67,8 +70,8 @@ fn main() {
             rt.block_on(async move {
                 let store = Store::new(&dir);
                 let cfg = store.load_or_init().expect("load config");
-                let listen = addr
-                    .unwrap_or_else(|| format!("{}:{}", cfg.server.host, cfg.server.port));
+                let listen =
+                    addr.unwrap_or_else(|| format!("{}:{}", cfg.server.host, cfg.server.port));
                 let addr: SocketAddr = listen.parse().expect("invalid listen address");
                 let state = AppState::new(store, cfg);
                 tracing::info!("RouterX-Zero gateway listening on http://{addr}");

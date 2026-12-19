@@ -1,7 +1,7 @@
 //! HTTP routing: /v1/* inference and /api/* management.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -15,7 +15,10 @@ use rx_core::ledger::LedgerRow;
 use rx_proto::{canonical_from_chat, canonical_from_messages, canonical_from_responses, chat};
 
 use crate::auth::{inference_authorized, management_authorized};
-use crate::{error_json, full_body, json_response, record, resolve_provider_model, sse_forward, AppState, BoxBody};
+use crate::{
+    AppState, BoxBody, error_json, full_body, json_response, record, resolve_provider_model,
+    sse_forward,
+};
 
 pub async fn route(req: Request<Incoming>, state: Arc<AppState>) -> Response<BoxBody> {
     let path = req.uri().path().to_string();
@@ -64,16 +67,24 @@ fn add_cors(resp: &mut Response<BoxBody>) {
         .insert("access-control-allow-origin", HeaderValue::from_static("*"));
     resp.headers_mut().insert(
         "access-control-allow-headers",
-        HeaderValue::from_static("authorization, content-type, x-api-key, x-all-in-management, anthropic-version"),
+        HeaderValue::from_static(
+            "authorization, content-type, x-api-key, x-all-in-management, anthropic-version",
+        ),
     );
-    resp.headers_mut()
-        .insert("access-control-allow-methods", HeaderValue::from_static("GET, POST, OPTIONS"));
+    resp.headers_mut().insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
 }
 
 fn list_models(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
     let cfg = state.config();
     if !inference_authorized(req.headers(), req.uri().query(), &cfg.server.auth_key) {
-        return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "invalid gateway key");
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid gateway key",
+        );
     }
     let mut data = Vec::new();
     for p in cfg.providers.iter().filter(|p| p.enabled) {
@@ -110,7 +121,7 @@ async fn read_body(req: Request<Incoming>, max: usize) -> Result<Bytes, Response
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 &format!("body read failed: {e}"),
-            ))
+            ));
         }
     };
     if bytes.len() > max {
@@ -131,7 +142,11 @@ async fn inference(
 ) -> Response<BoxBody> {
     let cfg = state.config();
     if !inference_authorized(req.headers(), req.uri().query(), &cfg.server.auth_key) {
-        return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "invalid gateway key");
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid gateway key",
+        );
     }
     let body = match read_body(req, cfg.guard.max_body_bytes.max(1024)).await {
         Ok(b) => b,
@@ -144,7 +159,7 @@ async fn inference(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 &format!("invalid json body: {e}"),
-            )
+            );
         }
     };
 
@@ -172,14 +187,18 @@ async fn inference(
         }
     };
 
-    let provider = match cfg.providers.iter().find(|p| p.id == provider_id && p.enabled) {
+    let provider = match cfg
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id && p.enabled)
+    {
         Some(p) => p.clone(),
         None => {
             return error_json(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 &format!("provider is disabled or unknown: {provider_id}"),
-            )
+            );
         }
     };
 
@@ -190,7 +209,7 @@ async fn inference(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 &format!("no available API key for provider: {provider_id}"),
-            )
+            );
         }
     };
 
@@ -271,8 +290,10 @@ async fn inference(
             hyper::header::CONTENT_TYPE,
             HeaderValue::from_static("text/event-stream; charset=utf-8"),
         );
-        out.headers_mut()
-            .insert(hyper::header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        out.headers_mut().insert(
+            hyper::header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
         add_cors(&mut out);
         return out;
     }
@@ -327,7 +348,11 @@ async fn responses_completions(req: Request<Incoming>, state: Arc<AppState>) -> 
 fn api_status(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
     let cfg = state.config();
     if !management_authorized(req.headers(), req.uri().query(), &cfg.server.management_key) {
-        return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "invalid management key");
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid management key",
+        );
     }
     let body = json!({
         "ok": true,
@@ -347,7 +372,11 @@ fn api_status(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
 fn api_config(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
     let cfg = state.config();
     if !management_authorized(req.headers(), req.uri().query(), &cfg.server.management_key) {
-        return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "invalid management key");
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid management key",
+        );
     }
     let mut v = serde_json::to_value(&cfg).unwrap_or_else(|_| json!({}));
     if let Some(server) = v.get_mut("server").and_then(|s| s.as_object_mut()) {
@@ -362,7 +391,11 @@ fn api_config(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
 fn api_providers(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
     let cfg = state.config();
     if !management_authorized(req.headers(), req.uri().query(), &cfg.server.management_key) {
-        return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "invalid management key");
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid management key",
+        );
     }
     let list: Vec<serde_json::Value> = cfg
         .providers
@@ -388,11 +421,18 @@ fn api_providers(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> 
 fn api_usage_summary(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
     let cfg = state.config();
     if !management_authorized(req.headers(), req.uri().query(), &cfg.server.management_key) {
-        return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "invalid management key");
+        return error_json(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid management key",
+        );
     }
     let rows = rx_core::ledger::read_rows(&state.store.ledger_dir()).unwrap_or_default();
     let s = rx_core::ledger::summarize(&rows);
-    let mut resp = json_response(StatusCode::OK, &serde_json::to_value(s).unwrap_or_else(|_| json!({})));
+    let mut resp = json_response(
+        StatusCode::OK,
+        &serde_json::to_value(s).unwrap_or_else(|_| json!({})),
+    );
     add_cors(&mut resp);
     resp
 }

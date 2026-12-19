@@ -9,11 +9,19 @@ pub struct SseEvent {
 
 impl SseEvent {
     pub fn data(data: impl Into<String>) -> Self {
-        Self { event: None, data: data.into(), id: None }
+        Self {
+            event: None,
+            data: data.into(),
+            id: None,
+        }
     }
 
     pub fn named(event: impl Into<String>, data: impl Into<String>) -> Self {
-        Self { event: Some(event.into()), data: data.into(), id: None }
+        Self {
+            event: Some(event.into()),
+            data: data.into(),
+            id: None,
+        }
     }
 
     pub fn is_done(&self) -> bool {
@@ -77,7 +85,12 @@ impl SseParser {
             if b[i] == b'\n' && b[i + 1] == b'\n' {
                 return Some((i, 2));
             }
-            if i + 3 < b.len() && b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
+            if i + 3 < b.len()
+                && b[i] == b'\r'
+                && b[i + 1] == b'\n'
+                && b[i + 2] == b'\r'
+                && b[i + 3] == b'\n'
+            {
                 return Some((i, 4));
             }
             i += 1;

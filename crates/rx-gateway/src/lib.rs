@@ -5,8 +5,8 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -18,8 +18,8 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use rx_core::config::Config;
-use rx_core::ledger::{append_row, LedgerRow};
-use rx_core::routing::{resolve_model, ResolvedRoute};
+use rx_core::ledger::{LedgerRow, append_row};
+use rx_core::routing::{ResolvedRoute, resolve_model};
 use rx_core::storage::Store;
 
 pub mod auth;
@@ -114,8 +114,10 @@ pub fn json_response(status: StatusCode, value: &serde_json::Value) -> Response<
         hyper::header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-    resp.headers_mut()
-        .insert(hyper::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
     resp
 }
 
@@ -144,10 +146,7 @@ pub fn record(state: &AppState, row: &LedgerRow) {
 }
 
 /// Resolve a client model name to (provider_id, model) using config.
-pub fn resolve_provider_model(
-    state: &AppState,
-    model: &str,
-) -> Result<(String, String), String> {
+pub fn resolve_provider_model(state: &AppState, model: &str) -> Result<(String, String), String> {
     let cfg = state.config();
     match resolve_model(model, &cfg.routing) {
         ResolvedRoute::Group(gid) => {

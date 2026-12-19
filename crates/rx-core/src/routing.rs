@@ -56,7 +56,11 @@ pub fn pick_group_target<'a>(
         "usage" => group
             .targets
             .iter()
-            .min_by(|a, b| load(a).partial_cmp(&load(b)).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| {
+                load(a)
+                    .partial_cmp(&load(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .map(|s| s.as_str()),
         _ => Some(group.targets[0].as_str()),
     }
@@ -109,10 +113,16 @@ mod tests {
     #[test]
     fn resolves_prefixes() {
         let r = RoutingConfig::default();
-        assert_eq!(resolve_model("group/smart", &r), ResolvedRoute::Group("smart".into()));
+        assert_eq!(
+            resolve_model("group/smart", &r),
+            ResolvedRoute::Group("smart".into())
+        );
         assert_eq!(
             resolve_model("workbuddy/glm", &r),
-            ResolvedRoute::Model { provider: "workbuddy".into(), model: "glm".into() }
+            ResolvedRoute::Model {
+                provider: "workbuddy".into(),
+                model: "glm".into()
+            }
         );
         assert_eq!(resolve_model("glm", &r), ResolvedRoute::Bare("glm".into()));
     }
@@ -148,8 +158,14 @@ mod tests {
 
     #[test]
     fn account_pick() {
-        assert_eq!(pick_account(AccountRoutingMode::Rotate, 2, &[1.0, 2.0, 3.0]), Some(2));
-        assert_eq!(pick_account(AccountRoutingMode::Usage, 0, &[0.5, 0.2, 0.9]), Some(1));
+        assert_eq!(
+            pick_account(AccountRoutingMode::Rotate, 2, &[1.0, 2.0, 3.0]),
+            Some(2)
+        );
+        assert_eq!(
+            pick_account(AccountRoutingMode::Usage, 0, &[0.5, 0.2, 0.9]),
+            Some(1)
+        );
         assert_eq!(pick_account(AccountRoutingMode::Rotate, 0, &[]), None);
     }
 }

@@ -164,11 +164,20 @@ mod tests {
     #[test]
     fn line_starts_like_expected() {
         let dir = tempdir();
-        let row = LedgerRow { ts: 1_800_000_000, prov: "p".into(), model: "m".into(), req: "p/m".into(), ..Default::default() };
+        let row = LedgerRow {
+            ts: 1_800_000_000,
+            prov: "p".into(),
+            model: "m".into(),
+            req: "p/m".into(),
+            ..Default::default()
+        };
         append_row(&dir, &row).unwrap();
         let path = month_file(&dir, 1_800_000_000);
         let mut text = String::new();
-        std::fs::File::open(path).unwrap().read_to_string(&mut text).unwrap();
+        std::fs::File::open(path)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
         assert!(text.starts_with("{\"t\":1800000000"));
         let _ = std::fs::remove_dir_all(&dir);
     }

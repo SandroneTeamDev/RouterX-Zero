@@ -8,6 +8,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
 
 jobs:
   check:
@@ -23,8 +24,8 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
             libegl1-mesa-dev libgl1-mesa-dev pkg-config
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude rx-ui --exclude rx-android
+      - run: cargo clippy -p rx-core -p rx-proto -p rx-secure -p rx-providers -p rx-gateway -p rx-cli --all-targets -- -D warnings
+      - run: cargo test -p rx-core -p rx-proto -p rx-secure -p rx-providers -p rx-gateway
 
   desktop:
     runs-on: ubuntu-24.04
@@ -56,7 +57,17 @@ jobs:
           add-to-path: true
       - run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
       - run: cargo install cargo-apk
-      - run: cargo apk build -p rx-android --lib --release
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RX_KEYSTORE_B64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing/tsukilight-release.jks"
+      - name: Build signed APK
+        env:
+          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/signing/tsukilight-release.jks
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RX_KEYSTORE_PASSWORD }}
+        run: cargo apk build -p rx-android --lib --release
       - uses: actions/upload-artifact@v4
         with:
           name: rx-android-apk

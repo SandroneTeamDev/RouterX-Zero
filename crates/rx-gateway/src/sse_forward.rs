@@ -7,9 +7,7 @@ use hyper::body::Frame;
 use crate::BoxBody;
 
 /// Convert a reqwest byte stream into a hyper body, preserving chunks.
-pub fn stream_body(
-    resp: reqwest::Response,
-) -> BoxBody {
+pub fn stream_body(resp: reqwest::Response) -> BoxBody {
     let stream = resp.bytes_stream();
     let body = http_body_util::StreamBody::new(futures_util::StreamExt::map(stream, |chunk| {
         chunk
@@ -20,10 +18,7 @@ pub fn stream_body(
 }
 
 /// Read a whole reqwest body into Bytes with a cap.
-pub async fn collect_limited(
-    resp: reqwest::Response,
-    max: usize,
-) -> Result<Bytes, String> {
+pub async fn collect_limited(resp: reqwest::Response, max: usize) -> Result<Bytes, String> {
     let mut out = Vec::new();
     let mut stream = resp.bytes_stream();
     use futures_util::StreamExt;

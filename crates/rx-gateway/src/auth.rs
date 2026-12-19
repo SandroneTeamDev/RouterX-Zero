@@ -5,7 +5,10 @@ use hyper::HeaderMap;
 /// Extract a bearer token from headers or a `?key=` query string.
 pub fn extract_key_parts(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
     if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        if let Some(rest) = a.strip_prefix("Bearer ").or_else(|| a.strip_prefix("bearer ")) {
+        if let Some(rest) = a
+            .strip_prefix("Bearer ")
+            .or_else(|| a.strip_prefix("bearer "))
+        {
             let t = rest.trim();
             if !t.is_empty() {
                 return Some(t.to_string());
@@ -42,7 +45,11 @@ pub fn inference_authorized(headers: &HeaderMap, query: Option<&str>, auth_key: 
         .unwrap_or(false)
 }
 
-pub fn management_authorized(headers: &HeaderMap, query: Option<&str>, management_key: &str) -> bool {
+pub fn management_authorized(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    management_key: &str,
+) -> bool {
     if management_key.is_empty() {
         return true;
     }

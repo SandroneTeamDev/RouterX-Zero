@@ -1,5 +1,5 @@
-use rx_ui::slint;
 use rx_ui::MainWindow;
+use rx_ui::slint;
 use slint::ComponentHandle;
 
 fn main() -> Result<(), slint::PlatformError> {

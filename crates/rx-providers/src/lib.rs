@@ -65,7 +65,11 @@ pub fn first_enabled_key(p: &ProviderConfig) -> Option<&str> {
 }
 
 /// Resolve auth headers for a provider and API key.
-pub fn auth_headers(p: &ProviderConfig, protocol: UpstreamProtocol, key: &str) -> Vec<(String, String)> {
+pub fn auth_headers(
+    p: &ProviderConfig,
+    protocol: UpstreamProtocol,
+    key: &str,
+) -> Vec<(String, String)> {
     let mut h = Vec::new();
     match p.auth_mode.as_str() {
         "x-api-key" => h.push(("x-api-key".into(), key.to_string())),
