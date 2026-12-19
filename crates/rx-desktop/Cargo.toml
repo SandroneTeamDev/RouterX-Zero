@@ -1,0 +1,11 @@
+[package]
+name = "rx-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RouterX-Zero desktop shell"
+
+[dependencies]
+rx-core = { path = "../rx-core" }
+rx-ui = { path = "../rx-ui" }
+slint.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "rx-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RouterX-Zero Slint UI"
+
+[dependencies]
+slint.workspace = true
+rx-core = { path = "../rx-core" }
+
+[build-dependencies]
+slint-build.workspace = true

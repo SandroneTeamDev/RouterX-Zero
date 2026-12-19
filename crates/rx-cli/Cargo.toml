@@ -1,0 +1,13 @@
+[package]
+name = "rx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RouterX-Zero headless command line"
+
+[[bin]]
+name = "rx"
+path = "src/main.rs"
+
+[dependencies]
+rx-core = { path = "../rx-core" }
