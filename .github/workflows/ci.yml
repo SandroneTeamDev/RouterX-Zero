@@ -86,8 +86,3 @@ jobs:
         with:
           name: rx-android-apk
           path: target/release/apk/*.apk
-      - name: Upload APK to Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: target/release/apk/*.apk
