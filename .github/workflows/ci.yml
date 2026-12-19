@@ -22,7 +22,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
-            libegl1-mesa-dev libgl1-mesa-dev pkg-config
+            libegl1-mesa-dev libgl1-mesa-dev pkg-config libfontconfig1-dev
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p rx-core -p rx-proto -p rx-secure -p rx-providers -p rx-gateway -p rx-cli --all-targets -- -D warnings
       - run: cargo test -p rx-core -p rx-proto -p rx-secure -p rx-providers -p rx-gateway
@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
-            libegl1-mesa-dev libgl1-mesa-dev pkg-config
+            libegl1-mesa-dev libgl1-mesa-dev pkg-config libfontconfig1-dev
       - run: cargo build -p rx-desktop --release
       - uses: actions/upload-artifact@v4
         with:
@@ -50,13 +50,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
-      - uses: android-actions/setup-android@v3
+      - name: Setup Android SDK
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -sLo /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest" 2>/dev/null || true
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - uses: nttld/setup-ndk@v1
+        id: setup-ndk
         with:
           ndk-version: r28
-          add-to-path: true
-      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
-      - run: cargo install cargo-apk
+      - name: Set NDK env
+        run: |
+          echo "ANDROID_NDK_HOME=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
+      - run: cargo install cargo-apk --locked
       - name: Decode signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.RX_KEYSTORE_B64 }}

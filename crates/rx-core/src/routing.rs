@@ -14,19 +14,17 @@ pub fn resolve_model(model: &str, routing: &RoutingConfig) -> ResolvedRoute {
     if let Some(rest) = model.strip_prefix("group/") {
         return ResolvedRoute::Group(rest.to_string());
     }
-    if let Some((provider, m)) = model.split_once('/') {
-        if !provider.is_empty() && !m.is_empty() {
-            return ResolvedRoute::Model {
-                provider: provider.to_string(),
-                model: m.to_string(),
-            };
-        }
+    if let Some((provider, m)) = model.split_once('/')
+        && !provider.is_empty()
+        && !m.is_empty()
+    {
+        return ResolvedRoute::Model {
+            provider: provider.to_string(),
+            model: m.to_string(),
+        };
     }
-    if routing.bare_model_fallback {
-        ResolvedRoute::Bare(model.to_string())
-    } else {
-        ResolvedRoute::Bare(model.to_string())
-    }
+    let _ = routing;
+    ResolvedRoute::Bare(model.to_string())
 }
 
 /// True when a model id is allowed by the optional whitelist (empty = allow all).

@@ -12,7 +12,7 @@ pub fn stream_body(resp: reqwest::Response) -> BoxBody {
     let body = http_body_util::StreamBody::new(futures_util::StreamExt::map(stream, |chunk| {
         chunk
             .map(Frame::data)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }));
     BodyExt::boxed(body)
 }

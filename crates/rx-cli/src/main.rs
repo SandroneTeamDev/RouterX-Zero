@@ -54,10 +54,8 @@ fn main() {
             println!("listen   : {}:{}", cfg.server.host, cfg.server.port);
             println!("providers: {}", cfg.providers.len());
             println!("groups   : {}", cfg.groups.len());
-            println!(
-                "auth key : {}...",
-                &cfg.server.auth_key.chars().take(8).collect::<String>()
-            );
+            let prefix: String = cfg.server.auth_key.chars().take(8).collect();
+            println!("auth key : {prefix}...");
         }
         Cmd::GenKey => {
             println!("{}", rx_core::storage::new_secret("rx-"));

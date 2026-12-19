@@ -192,8 +192,10 @@ mod tests {
 
     #[test]
     fn disabled_is_noop() {
-        let mut cfg = PrivacyConfig::default();
-        cfg.enabled = false;
+        let cfg = PrivacyConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let r = mask_text("a@b.com", &cfg);
         assert_eq!(r.text, "a@b.com");
         assert_eq!(r.count, 0);

@@ -233,10 +233,10 @@ impl CanonicalRequest {
     /// Convert to an OpenAI Chat Completions request body.
     pub fn to_chat(&self) -> Value {
         let mut msgs: Vec<Value> = Vec::new();
-        if let Some(sys) = &self.system {
-            if !sys.is_empty() {
-                msgs.push(json!({"role": "system", "content": sys}));
-            }
+        if let Some(sys) = &self.system
+            && !sys.is_empty()
+        {
+            msgs.push(json!({"role": "system", "content": sys}));
         }
         for m in &self.messages {
             msgs.push(json!({"role": m.role, "content": m.content}));
@@ -384,10 +384,10 @@ pub fn canonical_from_messages(req: &Value) -> CanonicalRequest {
 pub fn canonical_from_responses(req: &Value) -> CanonicalRequest {
     let mut system: Option<String> = None;
     let mut msgs = Vec::new();
-    if let Some(instructions) = req.get("instructions").and_then(|v| v.as_str()) {
-        if !instructions.is_empty() {
-            system = Some(instructions.to_string());
-        }
+    if let Some(instructions) = req.get("instructions").and_then(|v| v.as_str())
+        && !instructions.is_empty()
+    {
+        system = Some(instructions.to_string());
     }
     match req.get("input") {
         Some(Value::String(s)) => msgs.push(CanonicalMessage {

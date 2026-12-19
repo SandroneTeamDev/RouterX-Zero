@@ -217,8 +217,10 @@ mod tests {
 
     #[test]
     fn resolve_group_picks_target() {
-        let mut cfg = Config::default();
-        cfg.providers = vec![provider("a", &["x"]), provider("b", &["y"])];
+        let mut cfg = Config {
+            providers: vec![provider("a", &["x"]), provider("b", &["y"])],
+            ..Default::default()
+        };
         cfg.groups.push(RouteGroup {
             id: "g".into(),
             name: "g".into(),
@@ -233,8 +235,10 @@ mod tests {
 
     #[test]
     fn resolve_bare_model_searches_providers() {
-        let mut cfg = Config::default();
-        cfg.providers = vec![provider("a", &["x"]), provider("b", &["y"])];
+        let cfg = Config {
+            providers: vec![provider("a", &["x"]), provider("b", &["y"])],
+            ..Default::default()
+        };
         let st = state_with(cfg);
         let (p, m) = resolve_provider_model(&st, "y").unwrap();
         assert_eq!((p.as_str(), m.as_str()), ("b", "y"));

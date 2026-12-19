@@ -86,7 +86,7 @@ pub struct RouteGroup {
     pub pick: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoutingConfig {
     #[serde(rename = "groupsEnabled")]
@@ -95,16 +95,6 @@ pub struct RoutingConfig {
     pub bare_model_fallback: bool,
     #[serde(rename = "modelWhitelist")]
     pub model_whitelist: Vec<String>,
-}
-
-impl Default for RoutingConfig {
-    fn default() -> Self {
-        Self {
-            groups_enabled: false,
-            bare_model_fallback: false,
-            model_whitelist: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,7 +167,7 @@ impl Default for PrivacyConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MiddlewareConfig {
     #[serde(rename = "thinkTags")]
@@ -190,18 +180,6 @@ pub struct MiddlewareConfig {
     pub model_map: std::collections::BTreeMap<String, String>,
     #[serde(rename = "paramOverride")]
     pub param_override: ParamOverride,
-}
-
-impl Default for MiddlewareConfig {
-    fn default() -> Self {
-        Self {
-            think_tags: ThinkTagsConfig::default(),
-            system_prompt: String::new(),
-            word_guard: WordGuardConfig::default(),
-            model_map: Default::default(),
-            param_override: ParamOverride::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

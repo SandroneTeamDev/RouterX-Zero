@@ -4,28 +4,27 @@ use hyper::HeaderMap;
 
 /// Extract a bearer token from headers or a `?key=` query string.
 pub fn extract_key_parts(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
-    if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        if let Some(rest) = a
+    if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok())
+        && let Some(rest) = a
             .strip_prefix("Bearer ")
             .or_else(|| a.strip_prefix("bearer "))
-        {
-            let t = rest.trim();
-            if !t.is_empty() {
-                return Some(t.to_string());
-            }
+    {
+        let t = rest.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
         }
     }
-    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
-        if !k.trim().is_empty() {
-            return Some(k.trim().to_string());
-        }
+    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok())
+        && !k.trim().is_empty()
+    {
+        return Some(k.trim().to_string());
     }
     if let Some(q) = query {
         for pair in q.split('&') {
-            if let Some(v) = pair.strip_prefix("key=") {
-                if !v.is_empty() {
-                    return Some(v.to_string());
-                }
+            if let Some(v) = pair.strip_prefix("key=")
+                && !v.is_empty()
+            {
+                return Some(v.to_string());
             }
         }
     }
@@ -57,10 +56,10 @@ pub fn management_authorized(
         .get("x-all-in-management")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string());
-    if let Some(k) = h {
-        if k == management_key {
-            return true;
-        }
+    if let Some(k) = h
+        && k == management_key
+    {
+        return true;
     }
     extract_key_parts(headers, query)
         .map(|k| k == management_key)
