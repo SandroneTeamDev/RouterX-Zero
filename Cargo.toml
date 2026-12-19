@@ -2,6 +2,10 @@
 resolver = "3"
 members = [
     "crates/rx-core",
+    "crates/rx-proto",
+    "crates/rx-secure",
+    "crates/rx-providers",
+    "crates/rx-gateway",
     "crates/rx-ui",
     "crates/rx-desktop",
     "crates/rx-android",
@@ -20,6 +24,24 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software", "renderer-femtovg", "backend-default", "accessibility", "backend-android-activity-06"] }
 slint-build = "1.19"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+regex = "1"
+sha2 = "0.11"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+tracing = "0.1"
+aes-gcm = "0.11"
+pbkdf2 = "0.13"
+hmac = "0.13"
+rand = "0.10"
+futures-util = "0.3"
+async-trait = "0.1"
 
 [profile.release]
 lto = true
