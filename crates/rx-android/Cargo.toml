@@ -15,11 +15,13 @@ rx-ui = { path = "../rx-ui" }
 slint.workspace = true
 
 [package.metadata.android]
-package = "dev.sandrone.routerxzero"
+package = "sandrone.routerxzero"
 apk_name = "RouterX-Zero"
+resources = "res"
 
 [package.metadata.android.application]
 label = "RouterX-Zero"
+icon = "@mipmap/ic_launcher"
 
 [package.metadata.android.sdk]
 min_sdk_version = 24
