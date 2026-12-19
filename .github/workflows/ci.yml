@@ -71,7 +71,7 @@ jobs:
           echo "ANDROID_NDK_HOME=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
       - run: cargo install cargo-apk --locked
-      - name: Decode signing keystore (PKCS12)
+      - name: Decode signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.RX_KEYSTORE_P12_B64 }}
         run: |
