@@ -71,15 +71,15 @@ jobs:
           echo "ANDROID_NDK_HOME=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=${{ steps.setup-ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
       - run: cargo install cargo-apk --locked
-      - name: Decode signing keystore
+      - name: Decode signing keystore (PKCS12)
         env:
-          KEYSTORE_B64: ${{ secrets.RX_KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.RX_KEYSTORE_P12_B64 }}
         run: |
           mkdir -p "$RUNNER_TEMP/signing"
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing/tsukilight-release.jks"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing/rx-release.p12"
       - name: Build signed APK
         env:
-          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/signing/tsukilight-release.jks
+          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/signing/rx-release.p12
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RX_KEYSTORE_PASSWORD }}
         run: cargo apk build -p rx-android --lib --release
       - uses: actions/upload-artifact@v4
