@@ -1,5 +1,3 @@
-//! Server-Sent Events parsing and serialization.
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SseEvent {
     pub event: Option<String>,
@@ -28,7 +26,6 @@ impl SseEvent {
         self.data.trim() == "[DONE]"
     }
 
-    /// Serialize to the wire form (`event: x\ndata: y\n\n`).
     pub fn to_wire(&self) -> String {
         let mut s = String::new();
         if let Some(e) = &self.event {
@@ -51,7 +48,6 @@ impl SseEvent {
     }
 }
 
-/// Incremental SSE parser: feed bytes, get complete events.
 #[derive(Debug, Default)]
 pub struct SseParser {
     buf: String,
@@ -62,7 +58,6 @@ impl SseParser {
         Self::default()
     }
 
-    /// Push a chunk of text; returns all events completed by this chunk.
     pub fn push(&mut self, chunk: &str) -> Vec<SseEvent> {
         self.buf.push_str(chunk);
         let mut out = Vec::new();
@@ -98,7 +93,6 @@ impl SseParser {
         None
     }
 
-    /// Flush any trailing event without a final blank line.
     pub fn finish(&mut self) -> Option<SseEvent> {
         if self.buf.trim().is_empty() {
             self.buf.clear();

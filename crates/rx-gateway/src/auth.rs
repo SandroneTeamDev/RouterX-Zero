@@ -1,8 +1,5 @@
-//! Gateway auth: inference key and management key.
-
 use hyper::HeaderMap;
 
-/// Extract a bearer token from headers or a `?key=` query string.
 pub fn extract_key_parts(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
     if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok())
         && let Some(rest) = a

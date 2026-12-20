@@ -1,6 +1,5 @@
-//! Config schema for RouterX-Zero (`config.json`).
-
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 3435;
@@ -86,7 +85,7 @@ pub struct RouteGroup {
     pub pick: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoutingConfig {
     #[serde(rename = "groupsEnabled")]
@@ -95,6 +94,22 @@ pub struct RoutingConfig {
     pub bare_model_fallback: bool,
     #[serde(rename = "modelWhitelist")]
     pub model_whitelist: Vec<String>,
+    #[serde(rename = "accountRouting")]
+    pub account_routing: String,
+    #[serde(rename = "failoverMaxTargets")]
+    pub failover_max_targets: u32,
+}
+
+impl Default for RoutingConfig {
+    fn default() -> Self {
+        Self {
+            groups_enabled: false,
+            bare_model_fallback: false,
+            model_whitelist: Vec::new(),
+            account_routing: "rotate".into(),
+            failover_max_targets: 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,7 +192,7 @@ pub struct MiddlewareConfig {
     #[serde(rename = "wordGuard")]
     pub word_guard: WordGuardConfig,
     #[serde(rename = "modelMap")]
-    pub model_map: std::collections::BTreeMap<String, String>,
+    pub model_map: BTreeMap<String, String>,
     #[serde(rename = "paramOverride")]
     pub param_override: ParamOverride,
 }
@@ -224,7 +239,7 @@ impl Default for WordGuardConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ParamOverride {
-    pub set: std::collections::BTreeMap<String, serde_json::Value>,
+    pub set: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,7 +313,9 @@ pub struct ProviderConfig {
     pub models: Vec<String>,
     #[serde(rename = "catalogModels")]
     pub catalog_models: Vec<String>,
-    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(rename = "modelAliases")]
+    pub model_aliases: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, String>,
     #[serde(rename = "authMode")]
     pub auth_mode: String,
 }
@@ -315,8 +332,17 @@ pub struct AccountConfig {
     pub refresh: String,
     pub uid: String,
     pub domain: String,
+    #[serde(rename = "expiresAt")]
     pub expires_at: i64,
+    #[serde(rename = "refreshExpiresAt")]
     pub refresh_expires_at: i64,
+    pub state: String,
+    #[serde(rename = "addedAt")]
+    pub added_at: i64,
+    #[serde(rename = "lastUsedAt")]
+    pub last_used_at: i64,
+    #[serde(rename = "lastError")]
+    pub last_error: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -338,8 +364,58 @@ impl Config {
                 "order" | "rotate" | "usage" | "manual" => {}
                 other => return Err(format!("unknown route strategy: {other}")),
             }
+            for t in &g.targets {
+                if !t.contains('/') {
+                    return Err(format!("bad group target: {t}"));
+                }
+            }
+            if g.strategy == "manual"
+                && let Some(p) = &g.pick
+                && !g.targets.iter().any(|t| t == p)
+            {
+                return Err(format!("manual pick is not a target: {p}"));
+            }
+        }
+        match self.routing.account_routing.as_str() {
+            "rotate" | "usage" | "pace" => {}
+            other => return Err(format!("unknown account routing: {other}")),
+        }
+        for (i, p) in self.providers.iter().enumerate() {
+            if p.id.is_empty() {
+                return Err("provider id is empty".into());
+            }
+            if self.providers[..i].iter().any(|q| q.id == p.id) {
+                return Err(format!("duplicate provider id: {}", p.id));
+            }
+            if p.provider_type == "custom-api" && p.base_url.is_empty() {
+                return Err(format!("custom provider {} has no baseUrl", p.id));
+            }
+        }
+        for (i, g) in self.groups.iter().enumerate() {
+            if g.id.is_empty() {
+                return Err("group id is empty".into());
+            }
+            if self.groups[..i].iter().any(|h| h.id == g.id) {
+                return Err(format!("duplicate group id: {}", g.id));
+            }
         }
         Ok(())
+    }
+
+    pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub fn provider_mut(&mut self, id: &str) -> Option<&mut ProviderConfig> {
+        self.providers.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn group(&self, id: &str) -> Option<&RouteGroup> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn group_mut(&mut self, id: &str) -> Option<&mut RouteGroup> {
+        self.groups.iter_mut().find(|g| g.id == id)
     }
 }
 
@@ -370,14 +446,47 @@ mod tests {
             id: "x".into(),
             name: "x".into(),
             strategy: "nope".into(),
-            targets: vec![],
+            targets: vec!["a/b".into()],
             pick: None,
         });
         assert!(c.validate().is_err());
     }
+
+    #[test]
+    fn rejects_bad_group_target_and_manual_pick() {
+        let mut c = Config::default();
+        c.groups.push(RouteGroup {
+            id: "g".into(),
+            name: "g".into(),
+            strategy: "order".into(),
+            targets: vec!["nope".into()],
+            pick: None,
+        });
+        assert!(c.validate().is_err());
+        let mut c = Config::default();
+        c.groups.push(RouteGroup {
+            id: "g".into(),
+            name: "g".into(),
+            strategy: "manual".into(),
+            targets: vec!["a/b".into()],
+            pick: Some("c/d".into()),
+        });
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_provider_and_group() {
+        let mut c = Config::default();
+        let p = ProviderConfig {
+            id: "a".into(),
+            ..Default::default()
+        };
+        c.providers.push(p.clone());
+        c.providers.push(p);
+        assert!(c.validate().is_err());
+    }
 }
 
-/// Provider kind classification derived from `kind` / `type` fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     Passthrough,

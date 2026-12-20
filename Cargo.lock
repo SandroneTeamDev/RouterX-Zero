@@ -4351,7 +4351,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rx-android"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "rx-core",
  "rx-ui",
@@ -4360,25 +4360,34 @@ dependencies = [
 
 [[package]]
 name = "rx-cli"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
+ "chrono",
  "clap",
+ "futures-util",
+ "reqwest",
  "rx-core",
  "rx-gateway",
+ "rx-proto",
+ "rx-providers",
+ "rx-secure",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
 name = "rx-core"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "rand",
  "regex",
+ "rx-proto",
  "serde",
  "serde_json",
  "sha2",
@@ -4387,7 +4396,7 @@ dependencies = [
 
 [[package]]
 name = "rx-desktop"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "rx-core",
  "rx-ui",
@@ -4396,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "rx-gateway"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "bytes",
  "chrono",
@@ -4418,7 +4427,7 @@ dependencies = [
 
 [[package]]
 name = "rx-proto"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "chrono",
  "serde",
@@ -4427,7 +4436,7 @@ dependencies = [
 
 [[package]]
 name = "rx-providers"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "reqwest",
  "rx-core",
@@ -4437,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "rx-secure"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4451,7 +4460,7 @@ dependencies = [
 
 [[package]]
 name = "rx-ui"
-version = "0.1.0"
+version = "0.0.1-alpha1-rc1"
 dependencies = [
  "rx-core",
  "slint",

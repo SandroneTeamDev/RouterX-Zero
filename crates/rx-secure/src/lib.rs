@@ -1,11 +1,3 @@
-//! RouterX-Zero secure storage: `.rxbk` encrypted backup envelope.
-//!
-//! Envelope (same shape as the All In AIBK format, but a new magic):
-//!   magic "RXBK" (4) | version (1) | kdf (1) | flags (2) | iterations (4)
-//!   | salt (16) | nonce (12)  = 40-byte header, used as AES-GCM AAD
-//!   | ciphertext + 16-byte GCM tag
-//! Key: PBKDF2-HMAC-SHA256(password, salt, 600000) -> 32 bytes.
-
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use sha2::{Digest, Sha256};
@@ -154,7 +146,6 @@ pub fn decrypt(backup: &[u8], password: &str) -> Result<Vec<u8>, BackupError> {
         .map_err(|_| BackupError::BadPassword)
 }
 
-/// Serialize a JSON value into an `.rxbk` envelope.
 pub fn encrypt_json<T: serde::Serialize>(
     value: &T,
     password: &str,
@@ -163,7 +154,6 @@ pub fn encrypt_json<T: serde::Serialize>(
     encrypt(&json, password)
 }
 
-/// Decrypt an `.rxbk` envelope into a JSON value.
 pub fn decrypt_json<T: serde::de::DeserializeOwned>(
     backup: &[u8],
     password: &str,

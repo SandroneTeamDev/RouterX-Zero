@@ -1,7 +1,7 @@
-//! RouterX-Zero shared core: config, storage, routing, ledger, privacy.
-
 pub mod config;
+pub mod guard;
 pub mod ledger;
+pub mod middleware;
 pub mod privacy;
 pub mod routing;
 pub mod storage;

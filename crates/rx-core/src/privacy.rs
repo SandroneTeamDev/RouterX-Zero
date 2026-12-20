@@ -1,8 +1,3 @@
-//! Privacy masking for outbound prompt text.
-//!
-//! Rust's `regex` crate has no look-around, so boundary checks are done
-//! manually (the Java original used negative look-behind/look-ahead).
-
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -96,7 +91,6 @@ fn boundary_ok(text: &str, start: usize, end: usize, kind: Boundary) -> bool {
     }
 }
 
-/// Replace every regex match that passes the boundary check with `placeholder`.
 fn replace_masked(text: &str, re: &Regex, placeholder: &str, kind: Boundary) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut last = 0usize;

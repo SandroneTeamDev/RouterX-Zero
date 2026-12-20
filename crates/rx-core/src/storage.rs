@@ -1,5 +1,3 @@
-//! Config storage: atomic write, timestamped backups, secret generation.
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,7 +69,7 @@ pub fn generate_key(prefix: &str) -> String {
     let mut rng = rand::rng();
     let mut bytes = [0u8; 16];
     rng.fill_bytes(&mut bytes);
-    let mut s = String::with_capacity(prefix.len() + 33);
+    let mut s = String::with_capacity(prefix.len() + 32);
     s.push_str(prefix);
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
@@ -101,21 +99,24 @@ impl Store {
     }
 
     pub fn ledger_dir(&self) -> PathBuf {
-        self.dir.join("usage")
+        self.dir.clone()
     }
 
     pub fn caps_dir(&self) -> PathBuf {
         self.dir.join("caps")
     }
 
+    pub fn checkin_dir(&self) -> PathBuf {
+        self.dir.join("checkin")
+    }
+
     pub fn ensure_dirs(&self) -> Result<(), StorageError> {
         fs::create_dir_all(&self.dir)?;
-        fs::create_dir_all(self.ledger_dir())?;
         fs::create_dir_all(self.caps_dir())?;
+        fs::create_dir_all(self.checkin_dir())?;
         Ok(())
     }
 
-    /// Load config; on first run create a default one with random secrets.
     pub fn load_or_init(&self) -> Result<Config, StorageError> {
         self.ensure_dirs()?;
         let path = self.config_path();
@@ -136,7 +137,6 @@ impl Store {
         }
     }
 
-    /// Write config atomically, keeping up to MAX_BACKUPS timestamped copies.
     pub fn save(&self, cfg: &Config) -> Result<(), StorageError> {
         self.ensure_dirs()?;
         let path = self.config_path();
@@ -238,6 +238,29 @@ mod tests {
             })
             .count();
         assert_eq!(backups, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backups_are_pruned_to_limit() {
+        let dir = tempdir("prune");
+        let store = Store::new(&dir);
+        let cfg = store.load_or_init().unwrap();
+        for _ in 0..8 {
+            store.save(&cfg).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let backups = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("config.json.bak-")
+            })
+            .count();
+        assert!(backups <= MAX_BACKUPS, "got {backups}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

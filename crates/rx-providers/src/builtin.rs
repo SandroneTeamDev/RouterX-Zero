@@ -1,5 +1,3 @@
-//! The 27 built-in provider descriptors.
-
 #[derive(Debug, Clone, Copy)]
 pub struct Builtin {
     pub id: &'static str,
@@ -259,6 +257,20 @@ pub const BUILTINS: &[Builtin] = &[
 
 pub fn find(id: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.id == id)
+}
+
+pub fn default_config(b: &Builtin) -> rx_core::config::ProviderConfig {
+    rx_core::config::ProviderConfig {
+        id: b.id.into(),
+        name: b.name.into(),
+        kind: b.kind.into(),
+        status: b.status.into(),
+        enabled: true,
+        base_url: b.base_url.into(),
+        protocol: b.protocol.into(),
+        auth_mode: "bearer".into(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

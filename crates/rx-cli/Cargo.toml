@@ -12,8 +12,16 @@ path = "src/main.rs"
 [dependencies]
 rx-core = { path = "../rx-core" }
 rx-gateway = { path = "../rx-gateway" }
+rx-proto = { path = "../rx-proto" }
+rx-providers = { path = "../rx-providers" }
+rx-secure = { path = "../rx-secure" }
 tokio.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 clap = { version = "4", features = ["derive"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+reqwest.workspace = true
+futures-util.workspace = true
+chrono.workspace = true
+uuid.workspace = true

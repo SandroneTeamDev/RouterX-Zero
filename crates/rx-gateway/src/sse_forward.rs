@@ -1,12 +1,9 @@
-//! Stream an upstream SSE body through to the client unchanged.
-
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::body::Frame;
 
 use crate::BoxBody;
 
-/// Convert a reqwest byte stream into a hyper body, preserving chunks.
 pub fn stream_body(resp: reqwest::Response) -> BoxBody {
     let stream = resp.bytes_stream();
     let body = http_body_util::StreamBody::new(futures_util::StreamExt::map(stream, |chunk| {
@@ -17,7 +14,6 @@ pub fn stream_body(resp: reqwest::Response) -> BoxBody {
     BodyExt::boxed(body)
 }
 
-/// Read a whole reqwest body into Bytes with a cap.
 pub async fn collect_limited(resp: reqwest::Response, max: usize) -> Result<Bytes, String> {
     let mut out = Vec::new();
     let mut stream = resp.bytes_stream();
