@@ -3,9 +3,10 @@ name = "rx-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "RouterX-Zero protocol types and bridges (chat / messages / responses) + SSE"
+description = "RouterX-Zero protocol types and bridges (chat / messages / responses / gemini) + SSE"
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+uuid.workspace = true

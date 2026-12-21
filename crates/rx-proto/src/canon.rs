@@ -5,6 +5,7 @@ pub enum Protocol {
     Chat,
     Messages,
     Responses,
+    Gemini,
 }
 
 impl Protocol {
@@ -12,6 +13,7 @@ impl Protocol {
         match s {
             "messages" | "anthropic" => Protocol::Messages,
             "responses" => Protocol::Responses,
+            "gemini" | "google" | "googleai" => Protocol::Gemini,
             _ => Protocol::Chat,
         }
     }
@@ -21,6 +23,7 @@ impl Protocol {
             Protocol::Chat => "chat",
             Protocol::Messages => "messages",
             Protocol::Responses => "responses",
+            Protocol::Gemini => "gemini",
         }
     }
 }
@@ -33,6 +36,7 @@ pub enum Part {
         id: String,
         name: String,
         input: Value,
+        thought_signature: Option<String>,
     },
     ToolResult {
         id: String,
@@ -40,12 +44,14 @@ pub enum Part {
         is_error: bool,
     },
     Thinking(String),
+    Gemini(Value),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub role: String,
     pub parts: Vec<Part>,
+    pub gemini: Option<Value>,
 }
 
 impl Message {
@@ -53,6 +59,7 @@ impl Message {
         Self {
             role: role.to_string(),
             parts: vec![Part::Text(text.to_string())],
+            gemini: None,
         }
     }
 
@@ -98,6 +105,7 @@ pub struct CanonicalRequest {
     pub stop: Vec<String>,
     pub stream: bool,
     pub reasoning: Option<String>,
+    pub gemini: Option<Value>,
 }
 
 impl CanonicalRequest {
@@ -114,6 +122,7 @@ impl CanonicalRequest {
             stop: Vec::new(),
             stream: false,
             reasoning: None,
+            gemini: None,
         }
     }
 
@@ -189,6 +198,7 @@ impl CanonicalRequest {
                         .to_string();
                     let content = content_text(m.get("content").unwrap_or(&Value::Null));
                     req.messages.push(Message {
+                        gemini: None,
                         role: "user".into(),
                         parts: vec![Part::ToolResult {
                             id,
@@ -252,6 +262,7 @@ impl CanonicalRequest {
                             id,
                             name: name.to_string(),
                             input,
+                            thought_signature: crate::gemini::thought_signature(c),
                         });
                     }
                 }
@@ -259,6 +270,7 @@ impl CanonicalRequest {
                     continue;
                 }
                 req.messages.push(Message {
+                    gemini: None,
                     role: if role == "assistant" {
                         "assistant".into()
                     } else {
@@ -371,6 +383,7 @@ impl CanonicalRequest {
                                             .unwrap_or("")
                                             .to_string(),
                                         input: b.get("input").cloned().unwrap_or(json!({})),
+                                        thought_signature: None,
                                     });
                                 }
                                 "tool_result" => {
@@ -399,6 +412,7 @@ impl CanonicalRequest {
                     continue;
                 }
                 req.messages.push(Message {
+                    gemini: None,
                     role: if role == "assistant" {
                         "assistant".into()
                     } else {
@@ -488,6 +502,7 @@ impl CanonicalRequest {
                             other => other,
                         };
                         req.messages.push(Message {
+                            gemini: None,
                             role: "assistant".into(),
                             parts: vec![Part::ToolUse {
                                 id: item
@@ -501,12 +516,14 @@ impl CanonicalRequest {
                                     .unwrap_or("")
                                     .to_string(),
                                 input,
+                                thought_signature: crate::gemini::thought_signature(item),
                             }],
                         });
                         continue;
                     }
                     if ty == "function_call_output" {
                         req.messages.push(Message {
+                            gemini: None,
                             role: "user".into(),
                             parts: vec![Part::ToolResult {
                                 id: item
@@ -567,6 +584,7 @@ impl CanonicalRequest {
                         continue;
                     }
                     req.messages.push(Message {
+                        gemini: None,
                         role: if role == "assistant" {
                             "assistant".into()
                         } else {
@@ -598,17 +616,29 @@ impl CanonicalRequest {
                     Part::Image(u) => {
                         images.push(json!({"type": "image_url", "image_url": {"url": u}}))
                     }
-                    Part::ToolUse { id, name, input } => tool_calls.push(json!({
-                        "id": id,
-                        "type": "function",
-                        "function": {"name": name, "arguments": input_string(input)}
-                    })),
+                    Part::ToolUse {
+                        id,
+                        name,
+                        input,
+                        thought_signature,
+                    } => {
+                        let mut call = json!({
+                            "id": id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": input_string(input)}
+                        });
+                        crate::gemini::set_thought_signature(
+                            &mut call,
+                            thought_signature.as_deref(),
+                        );
+                        tool_calls.push(call);
+                    }
                     Part::ToolResult { id, content, .. } => msgs.push(json!({
                         "role": "tool",
                         "tool_call_id": id,
                         "content": content
                     })),
-                    Part::Thinking(_) => {}
+                    Part::Thinking(_) | Part::Gemini(_) => {}
                 }
             }
             if m.role == "assistant" {
@@ -686,7 +716,9 @@ impl CanonicalRequest {
                 match p {
                     Part::Text(t) => blocks.push(json!({"type": "text", "text": t})),
                     Part::Image(u) => blocks.push(image_block(u)),
-                    Part::ToolUse { id, name, input } => blocks.push(json!({
+                    Part::ToolUse {
+                        id, name, input, ..
+                    } => blocks.push(json!({
                         "type": "tool_use", "id": id, "name": name, "input": input
                     })),
                     Part::ToolResult {
@@ -704,7 +736,7 @@ impl CanonicalRequest {
                         }
                         blocks.push(b);
                     }
-                    Part::Thinking(_) => {}
+                    Part::Thinking(_) | Part::Gemini(_) => {}
                 }
             }
             if blocks.is_empty() {
@@ -800,14 +832,20 @@ impl CanonicalRequest {
                         id,
                         name,
                         input: inp,
+                        thought_signature,
                     } => {
                         flush(&mut content, &mut input);
-                        input.push(json!({
+                        let mut call = json!({
                             "type": "function_call",
                             "call_id": id,
                             "name": name,
                             "arguments": input_string(inp)
-                        }));
+                        });
+                        crate::gemini::set_thought_signature(
+                            &mut call,
+                            thought_signature.as_deref(),
+                        );
+                        input.push(call);
                     }
                     Part::ToolResult { id, content: c, .. } => {
                         flush(&mut content, &mut input);
@@ -817,7 +855,7 @@ impl CanonicalRequest {
                             "output": c
                         }));
                     }
-                    Part::Thinking(_) => {}
+                    Part::Thinking(_) | Part::Gemini(_) => {}
                 }
             }
             flush(&mut content, &mut input);
@@ -868,6 +906,7 @@ impl CanonicalRequest {
             Protocol::Chat => self.to_chat(),
             Protocol::Messages => self.to_messages(),
             Protocol::Responses => self.to_responses(),
+            Protocol::Gemini => self.to_gemini(),
         }
     }
 
@@ -892,7 +931,7 @@ impl CanonicalRequest {
                         s.push_str(&input.to_string());
                         s.push('\n');
                     }
-                    Part::Image(_) => {}
+                    Part::Image(_) | Part::Gemini(_) => {}
                 }
             }
         }
@@ -1122,11 +1161,55 @@ mod tests {
             stop: vec![],
             stream: false,
             reasoning: None,
+            gemini: None,
         };
         let m = c.to_messages();
         assert_eq!(m["messages"].as_array().unwrap().len(), 1);
         assert_eq!(m["messages"][0]["content"].as_array().unwrap().len(), 2);
         assert_eq!(m["max_tokens"], 4096);
+    }
+
+    #[test]
+    fn gemini_contents_tools_and_generation_config_roundtrip() {
+        let value = json!({
+            "model": "gemini-2.5-flash",
+            "systemInstruction": {"parts": [{"text": "be concise"}]},
+            "contents": [
+                {"role": "user", "parts": [{"text": "hello"}, {"inlineData": {"mimeType": "image/png", "data": "AA=="}}]},
+                {"role": "model", "parts": [{"functionCall": {"id": "call-1", "name": "lookup", "args": {"q": "x"}}}]},
+                {"role": "user", "parts": [{"functionResponse": {"id": "call-1", "name": "lookup", "response": {"ok": true}}}]}
+            ],
+            "tools": [{"functionDeclarations": [{"name": "lookup", "description": "find", "parameters": {"type": "OBJECT", "properties": {"q": {"type": "STRING"}}}}]}],
+            "toolConfig": {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["lookup"]}},
+            "generationConfig": {"maxOutputTokens": 128, "temperature": 0.2, "topP": 0.8, "stopSequences": ["END"]}
+        });
+        let canonical = CanonicalRequest::from_gemini(&value);
+        assert_eq!(canonical.system.as_deref(), Some("be concise"));
+        assert_eq!(canonical.messages.len(), 3);
+        assert_eq!(canonical.max_tokens, Some(128));
+        assert_eq!(canonical.tools[0].name, "lookup");
+        assert_eq!(
+            canonical.tool_choice,
+            Some(ToolChoice::Named("lookup".into()))
+        );
+        let output = canonical.to_gemini();
+        assert_eq!(
+            output["contents"][0]["parts"][1]["inlineData"]["data"],
+            "AA=="
+        );
+        assert_eq!(
+            output["contents"][1]["parts"][0]["functionCall"]["args"]["q"],
+            "x"
+        );
+        assert_eq!(
+            output["contents"][2]["parts"][0]["functionResponse"]["name"],
+            "lookup"
+        );
+        assert_eq!(output["generationConfig"]["maxOutputTokens"], 128);
+        assert_eq!(
+            output["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"][0],
+            "lookup"
+        );
     }
 
     #[test]

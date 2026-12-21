@@ -23,7 +23,7 @@ pub fn request_tokens(req: &CanonicalRequest) -> u64 {
                 rx_proto::Part::Text(t) | rx_proto::Part::Thinking(t) => estimate_tokens(t),
                 rx_proto::Part::ToolResult { content, .. } => estimate_tokens(content),
                 rx_proto::Part::ToolUse { input, .. } => estimate_tokens(&input.to_string()),
-                rx_proto::Part::Image(_) => 256,
+                rx_proto::Part::Image(_) | rx_proto::Part::Gemini(_) => 256,
             };
         }
     }

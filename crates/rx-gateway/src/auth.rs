@@ -11,17 +11,19 @@ pub fn extract_key_parts(headers: &HeaderMap, query: Option<&str>) -> Option<Str
             return Some(t.to_string());
         }
     }
-    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok())
-        && !k.trim().is_empty()
-    {
-        return Some(k.trim().to_string());
+    for name in ["x-api-key", "x-goog-api-key"] {
+        if let Some(key) = headers.get(name).and_then(|v| v.to_str().ok())
+            && !key.trim().is_empty()
+        {
+            return Some(key.trim().to_string());
+        }
     }
-    if let Some(q) = query {
-        for pair in q.split('&') {
-            if let Some(v) = pair.strip_prefix("key=")
-                && !v.is_empty()
-            {
-                return Some(v.to_string());
+    if let Some(query) = query
+        && let Ok(url) = reqwest::Url::parse(&format!("http://localhost/?{query}"))
+    {
+        for (name, key) in url.query_pairs() {
+            if name == "key" && !key.is_empty() {
+                return Some(key.into_owned());
             }
         }
     }

@@ -1,4 +1,5 @@
 pub mod canon;
+pub mod gemini;
 pub mod response;
 pub mod sse;
 pub mod stream;

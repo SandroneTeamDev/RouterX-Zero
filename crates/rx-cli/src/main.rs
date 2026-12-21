@@ -104,7 +104,7 @@ enum ProviderCmd {
         base_url: String,
         #[arg(long, default_value = "chat")]
         protocol: String,
-        #[arg(long, default_value = "bearer")]
+        #[arg(long, default_value = "auto")]
         auth_mode: String,
         #[arg(long = "header")]
         headers: Vec<String>,
@@ -518,10 +518,29 @@ fn provider_cmd(cmd: ProviderCmd, st: &Store) -> Result<(), String> {
             if cfg.provider(&id).is_some() {
                 return Err(format!("provider already exists: {id}"));
             }
-            if !["chat", "responses", "anthropic"].contains(&protocol.as_str()) {
+            if ![
+                "chat",
+                "responses",
+                "anthropic",
+                "messages",
+                "gemini",
+                "google",
+                "googleai",
+            ]
+            .contains(&protocol.as_str())
+            {
                 return Err(format!("unknown protocol: {protocol}"));
             }
-            if !["bearer", "x-api-key", "headers", "none"].contains(&auth_mode.as_str()) {
+            if ![
+                "auto",
+                "bearer",
+                "x-api-key",
+                "x-goog-api-key",
+                "headers",
+                "none",
+            ]
+            .contains(&auth_mode.as_str())
+            {
                 return Err(format!("unknown auth mode: {auth_mode}"));
             }
             let mut hdr = std::collections::BTreeMap::new();
@@ -1014,6 +1033,7 @@ fn to_proto(p: rx_providers::UpstreamProtocol) -> rx_proto::Protocol {
         rx_providers::UpstreamProtocol::Chat => rx_proto::Protocol::Chat,
         rx_providers::UpstreamProtocol::Responses => rx_proto::Protocol::Responses,
         rx_providers::UpstreamProtocol::Anthropic => rx_proto::Protocol::Messages,
+        rx_providers::UpstreamProtocol::Gemini => rx_proto::Protocol::Gemini,
     }
 }
 
@@ -1037,12 +1057,14 @@ async fn test_cmd(
         .first()
         .cloned()
         .ok_or_else(|| format!("no available credentials for provider: {pid}"))?;
+    let model = provider.model_aliases.get(&model).cloned().unwrap_or(model);
     let target = rx_providers::build_target(&provider, &secret, &cid);
     let mut canon = rx_proto::CanonicalRequest::new(&model);
     canon.messages.push(rx_proto::Message::text("user", prompt));
     canon.max_tokens = Some(max_tokens);
     canon.stream = stream;
     let body = canon.to_protocol(to_proto(target.protocol));
+    let url = target.inference_url(&model, stream);
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(
             cfg.guard.connect_timeout_seconds.max(1),
@@ -1050,7 +1072,7 @@ async fn test_cmd(
         .build()
         .map_err(|e| e.to_string())?;
     let mut builder = client
-        .post(&target.url)
+        .post(&url)
         .timeout(std::time::Duration::from_secs(
             cfg.guard.request_timeout_seconds.max(1),
         ))
@@ -1064,7 +1086,12 @@ async fn test_cmd(
         let text = resp.text().await.map_err(|e| e.to_string())?;
         return Err(format!("upstream HTTP {}: {}", status.as_u16(), text));
     }
-    if stream {
+    let is_sse = resp
+        .headers()
+        .get("content-type")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| s.contains("text/event-stream"));
+    let result = if stream && is_sse {
         use futures_util::StreamExt;
         let mut parser = rx_proto::SseParser::new();
         let mut bridge = rx_proto::StreamBridge::new(
@@ -1080,46 +1107,64 @@ async fn test_cmd(
             pending.extend_from_slice(&b);
             let valid = match std::str::from_utf8(&pending) {
                 Ok(_) => pending.len(),
-                Err(e) => e.valid_up_to(),
+                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                Err(_) => return Err("upstream event stream contains invalid UTF-8".into()),
             };
             if valid == 0 {
                 continue;
             }
             let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
             pending.drain(..valid);
-            for ev in parser.push(&text) {
-                for out in bridge.push(&ev) {
+            for event in parser.push(&text) {
+                for out in bridge.push(&event) {
                     print_stream_event(&out);
+                }
+                if let Some(error) = bridge.error() {
+                    return Err(error.to_string());
                 }
             }
         }
-        if let Some(ev) = parser.finish() {
-            for out in bridge.push(&ev) {
+        if !pending.is_empty() {
+            return Err("upstream event stream ended with incomplete UTF-8".into());
+        }
+        if let Some(event) = parser.finish() {
+            for out in bridge.push(&event) {
                 print_stream_event(&out);
             }
+        }
+        if let Some(error) = bridge.error() {
+            return Err(error.to_string());
         }
         for out in bridge.finish() {
             print_stream_event(&out);
         }
+        if let Some(error) = bridge.error() {
+            return Err(error.to_string());
+        }
         println!();
-        let r = bridge.response();
-        println!(
-            "usage: in={} out={} total={}",
-            r.usage.input,
-            r.usage.output,
-            r.usage.totals()
-        );
+        bridge.response()
     } else {
-        let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let canon = rx_proto::CanonicalResponse::from_protocol(to_proto(target.protocol), &v);
-        println!("{}", canon.text);
-        println!(
-            "usage: in={} out={} total={}",
-            canon.usage.input,
-            canon.usage.output,
-            canon.usage.totals()
-        );
-    }
+        if is_sse {
+            return Err("upstream returned an unexpected event stream".into());
+        }
+        let value: Value = resp.json().await.map_err(|e| e.to_string())?;
+        rx_proto::response::validate_response(to_proto(target.protocol), &value)?;
+        if target.protocol == rx_providers::UpstreamProtocol::Gemini
+            && rx_proto::gemini::has_native_parts(&value)
+        {
+            return Err("native Gemini response parts cannot be displayed by rx test; use the native Gemini endpoint".into());
+        }
+        let response =
+            rx_proto::CanonicalResponse::from_protocol(to_proto(target.protocol), &value);
+        println!("{}", response.text);
+        response
+    };
+    println!(
+        "usage: in={} out={} total={}",
+        result.usage.input,
+        result.usage.output,
+        result.usage.totals()
+    );
     Ok(())
 }
 

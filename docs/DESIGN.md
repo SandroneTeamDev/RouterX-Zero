@@ -14,9 +14,9 @@
 
 ### 1.1 要做
 
-- **入站协议**：`/v1/chat/completions`、`/v1/messages`（Anthropic）、`/v1/responses`（OpenAI Responses）、
+- **入站协议**：`/v1/chat/completions`、`/v1/messages`（Anthropic）、`/v1/responses`（OpenAI Responses）、`/v1beta/models/{model}:generateContent` 与 `:streamGenerateContent`（Gemini）、
   `/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/videos/{id}`、`/v1/videos/{id}/content`、`/v1/models`
-- **供应商**：27 个内置全部实现（原 All In 的 6 个 placeholder 也要真正实现）+ 自定义 API（chat / responses / anthropic，多 Key，自定义请求头）
+- **供应商**：27 个内置全部实现（原 All In 的 6 个 placeholder 也要真正实现）+ 自定义 API（chat / responses / anthropic / gemini，多 Key，自定义请求头）
 - **账号**：多账号 / 多 Key 管理、启停、冷却、刷新、导出导入
 - **模型目录**：自动拉取 + 手选 + 手动补充 + 别名
 - **路由**：路由组（`order` / `rotate` / `usage` / `manual`）、账号路由（`rotate` / `usage` / `pace`）、模型白名单、裸模型兜底、会话亲和
@@ -74,7 +74,7 @@ RouterX-Zero/
 ├─ Cargo.toml                     workspace
 ├─ crates/
 │  ├─ rx-core/                    配置模型、存储、状态机、路由策略、账本
-│  ├─ rx-proto/                   chat / messages / responses 类型 + 转换 + SSE
+│  ├─ rx-proto/                   chat / messages / responses / gemini 类型 + 转换 + SSE
 │  ├─ rx-providers/               Provider trait + 27 适配器 + 凭据刷新
 │  ├─ rx-gateway/                 hyper 服务、鉴权、管线、调度、重试、用量
 │  ├─ rx-media/                   图片 / 视频
@@ -165,7 +165,7 @@ logs/                  滚动日志
 
 // 自定义 API
 { "type": "custom-api", "id": "amd", "name": "AMD", "baseUrl": "https://…/v1",
-  "protocol": "chat|responses|anthropic", "authMode": "bearer|x-api-key|headers|none",
+  "protocol": "chat|responses|anthropic|gemini", "authMode": "auto|bearer|x-api-key|x-goog-api-key|headers|none",
   "headers": {}, "keys": [ { "id": "k_…", "label": "主", "value": "sk-…", "enabled": true } ],
   "models": [], "catalogModels": [], "modelAliases": {}, "enabled": true }
 ```
@@ -219,9 +219,9 @@ accept
 
 ## 8. 协议桥
 
-- 三个协议各有类型：`ChatRequest` / `MessagesRequest` / `ResponsesRequest`
+- 四个协议各有类型：`ChatRequest` / `MessagesRequest` / `ResponsesRequest`
 - 中间规范形 `CanonicalRequest { messages: [{role, parts: [Text|Image|ToolUse|ToolResult|Thinking]}], tools, tool_choice, max_tokens, temperature, top_p, stop, stream, reasoning }`
-- `chat ↔ messages ↔ responses` 双向转换；SSE 逐事件翻译
+- `chat ↔ messages ↔ responses ↔ gemini` 双向转换；SSE 逐事件翻译，Gemini 原生字段、工具签名和多模态 Part 保留
 - 工具调用、图片输入、推理字段（reasoning_content / thinking blocks / reasoning_effort）、缓存 token 计数
 - 无法安全转换 → 报错（不静默丢）
 - golden 测试
@@ -351,6 +351,7 @@ kind：`auth | rate_limit | context_length | policy_refusal | local_refusal | do
 | M0 | 骨架 + CI + Slint hello（桌面窗口 + Android APK） | CI 绿，二端能跑 |
 | M1 | config/存储 + API Key 供应商 + 自定义 API + `/v1/chat/completions` + `/v1/models` + 账本 | curl 通 |
 | M2 | `/v1/messages` `/v1/responses` 协议桥 + SSE + images/videos | 三协议互测 |
+| M2.5 | Gemini 上游与 `/v1beta` 原生入站 + 多模态/工具/思考签名 | Gemini 协议互测 |
 | M3 | 账号池 + 登录流程 | 真号登录成功 |
 | M4 | 路由 + guard + 中间件 + 隐私 + 诊断 + CSV + quirks | 单测 + 手测 |
 | M5 | Slint UI 全页面 + Android 前台服务/自启/保活 | 真机可用 |

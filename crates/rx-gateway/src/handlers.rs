@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
@@ -20,6 +20,7 @@ fn to_proto_protocol(p: rx_providers::UpstreamProtocol) -> Protocol {
         rx_providers::UpstreamProtocol::Chat => Protocol::Chat,
         rx_providers::UpstreamProtocol::Responses => Protocol::Responses,
         rx_providers::UpstreamProtocol::Anthropic => Protocol::Messages,
+        rx_providers::UpstreamProtocol::Gemini => Protocol::Gemini,
     }
 }
 use rx_proto::response::CanonicalResponse;
@@ -29,10 +30,76 @@ use rx_proto::{CanonicalRequest, SseEvent, SseParser};
 use crate::auth::{inference_authorized, management_authorized};
 use crate::{AppState, BoxBody, error_json, full_body, json_response, record};
 
+fn gemini_models_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1beta/models")
+        .or_else(|| path.strip_prefix("/v1alpha/models"))
+}
+
+fn gemini_inference_path(path: &str) -> Option<(&str, bool)> {
+    let rest = gemini_models_path(path)
+        .or_else(|| path.strip_prefix("/v1/models"))?
+        .strip_prefix('/')?;
+    rest.strip_suffix(":generateContent")
+        .map(|m| (m, false))
+        .or_else(|| {
+            rest.strip_suffix(":streamGenerateContent")
+                .map(|m| (m, true))
+        })
+}
+
 pub async fn route(req: Request<Incoming>, state: Arc<AppState>) -> Response<BoxBody> {
+    let native = gemini_models_path(req.uri().path()).is_some()
+        || gemini_inference_path(req.uri().path()).is_some();
     let mut resp = dispatch(req, state).await;
+    if native && !resp.status().is_success() {
+        resp = gemini_error(resp).await;
+    }
     add_cors(&mut resp);
     resp
+}
+
+async fn gemini_error(resp: Response<BoxBody>) -> Response<BoxBody> {
+    let status = resp.status();
+    let request_id = resp.headers().get("x-request-id").cloned();
+    let status_name = match status.as_u16() {
+        400 | 422 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        403 => "PERMISSION_DENIED",
+        404 => "NOT_FOUND",
+        408 | 504 => "DEADLINE_EXCEEDED",
+        409 => "ALREADY_EXISTS",
+        413 | 429 => "RESOURCE_EXHAUSTED",
+        501 => "UNIMPLEMENTED",
+        502 | 503 => "UNAVAILABLE",
+        _ => "INTERNAL",
+    };
+    let mut message = status
+        .canonical_reason()
+        .unwrap_or("gateway error")
+        .to_string();
+    let mut details = None;
+    if let Ok(body) = resp.into_body().collect().await
+        && let Ok(v) = serde_json::from_slice::<Value>(&body.to_bytes())
+        && let Some(text) = v.pointer("/error/message").and_then(Value::as_str)
+    {
+        message = text.to_string();
+        if let Ok(upstream) = serde_json::from_str::<Value>(text)
+            && let Some(text) = upstream.pointer("/error/message").and_then(Value::as_str)
+        {
+            message = text.to_string();
+            details = upstream.pointer("/error/details").cloned();
+        }
+    }
+    let mut error =
+        json!({"error": {"code": status.as_u16(), "message": message, "status": status_name}});
+    if let Some(details) = details {
+        error["error"]["details"] = details;
+    }
+    let mut out = json_response(status, &error);
+    if let Some(id) = request_id {
+        out.headers_mut().insert("x-request-id", id);
+    }
+    out
 }
 
 async fn dispatch(req: Request<Incoming>, state: Arc<AppState>) -> Response<BoxBody> {
@@ -47,10 +114,18 @@ async fn dispatch(req: Request<Incoming>, state: Arc<AppState>) -> Response<BoxB
 
     if method == Method::GET {
         if path == "/v1/models" {
-            return list_models(req, &state);
+            return list_models(req, &state, false);
         }
         if let Some(rest) = path.strip_prefix("/v1/models/") {
-            return model_info(rest, req, &state);
+            return model_info(rest, req, &state, false);
+        }
+        if let Some(rest) = gemini_models_path(&path) {
+            if rest.is_empty() || rest == "/" {
+                return list_models(req, &state, true);
+            }
+            if let Some(id) = rest.strip_prefix('/') {
+                return model_info(id, req, &state, true);
+            }
         }
         if path == "/api/health" {
             return json_response(StatusCode::OK, &json!({"ok": true}));
@@ -77,16 +152,28 @@ async fn dispatch(req: Request<Incoming>, state: Arc<AppState>) -> Response<BoxB
 
     if method == Method::POST {
         match path.as_str() {
-            "/v1/chat/completions" => return inference(req, state, Protocol::Chat).await,
-            "/v1/messages" => return inference(req, state, Protocol::Messages).await,
+            "/v1/chat/completions" => {
+                return inference(req, state, Protocol::Chat, None, false).await;
+            }
+            "/v1/messages" => return inference(req, state, Protocol::Messages, None, false).await,
             "/v1/responses" | "/responses" => {
-                return inference(req, state, Protocol::Responses).await;
+                return inference(req, state, Protocol::Responses, None, false).await;
             }
             "/v1/images/generations" => return media_json(req, state, "/images/generations").await,
             "/v1/images/edits" => return media_raw(req, state, "/images/edits").await,
             "/v1/videos" => return media_json(req, state, "/videos").await,
             "/api/config" => return api_config_put(req, state).await,
             _ => {}
+        }
+        if let Some((model, stream)) = gemini_inference_path(&path) {
+            return inference(
+                req,
+                state,
+                Protocol::Gemini,
+                Some(percent_decode(model)),
+                stream,
+            )
+            .await;
         }
     }
 
@@ -99,7 +186,7 @@ fn add_cors(resp: &mut Response<BoxBody>) {
     resp.headers_mut().insert(
         "access-control-allow-headers",
         HeaderValue::from_static(
-            "authorization, content-type, x-api-key, x-allin-management, anthropic-version",
+            "authorization, content-type, x-api-key, x-goog-api-key, x-allin-management, anthropic-version",
         ),
     );
     resp.headers_mut().insert(
@@ -117,7 +204,7 @@ fn model_entry(p: &rx_core::config::ProviderConfig, m: &str) -> Value {
     })
 }
 
-fn list_models(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
+fn list_models(req: Request<Incoming>, state: &AppState, native: bool) -> Response<BoxBody> {
     let cfg = state.config();
     if !inference_authorized(req.headers(), req.uri().query(), &cfg.server.auth_key) {
         return error_json(
@@ -155,10 +242,27 @@ fn list_models(req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
             }));
         }
     }
-    json_response(StatusCode::OK, &json!({"object": "list", "data": data}))
+    if native {
+        let models: Vec<Value> = data
+            .iter()
+            .map(|entry| gemini_model(entry["id"].as_str().unwrap_or("")))
+            .collect();
+        json_response(StatusCode::OK, &json!({"models": models}))
+    } else {
+        json_response(StatusCode::OK, &json!({"object": "list", "data": data}))
+    }
 }
 
-fn model_info(id: &str, req: Request<Incoming>, state: &AppState) -> Response<BoxBody> {
+fn gemini_model(id: &str) -> Value {
+    json!({"name": format!("models/{id}"), "displayName": id, "version": "1", "supportedGenerationMethods": ["generateContent"]})
+}
+
+fn model_info(
+    id: &str,
+    req: Request<Incoming>,
+    state: &AppState,
+    native: bool,
+) -> Response<BoxBody> {
     let cfg = state.config();
     if !inference_authorized(req.headers(), req.uri().query(), &cfg.server.auth_key) {
         return error_json(
@@ -172,6 +276,9 @@ fn model_info(id: &str, req: Request<Incoming>, state: &AppState) -> Response<Bo
         && cfg.routing.groups_enabled
         && cfg.groups.iter().any(|g| g.id == gid)
     {
+        if native {
+            return json_response(StatusCode::OK, &gemini_model(&decoded));
+        }
         return json_response(
             StatusCode::OK,
             &json!({
@@ -196,7 +303,12 @@ fn model_info(id: &str, req: Request<Incoming>, state: &AppState) -> Response<Bo
             || p.catalog_models.iter().any(|m| m == needle)
             || p.model_aliases.contains_key(needle)
         {
-            return json_response(StatusCode::OK, &model_entry(p, needle));
+            let entry = if native {
+                gemini_model(&format!("{}/{needle}", p.id))
+            } else {
+                model_entry(p, needle)
+            };
+            return json_response(StatusCode::OK, &entry);
         }
     }
     error_json(
@@ -240,25 +352,31 @@ async fn read_body(req: Request<Incoming>, max: usize) -> Result<Bytes, Response
             "request body too large",
         ));
     }
-    let collected = req.into_body().collect().await;
-    let bytes = match collected {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
-            return Err(error_json(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                &format!("body read failed: {e}"),
-            ));
+    let mut body = req.into_body();
+    let mut bytes = BytesMut::new();
+    while let Some(frame) = body.frame().await {
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(e) => {
+                return Err(error_json(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    &format!("body read failed: {e}"),
+                ));
+            }
+        };
+        if let Ok(data) = frame.into_data() {
+            if data.len() > max.saturating_sub(bytes.len()) {
+                return Err(error_json(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "invalid_request_error",
+                    "request body too large",
+                ));
+            }
+            bytes.extend_from_slice(&data);
         }
-    };
-    if bytes.len() > max {
-        return Err(error_json(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "invalid_request_error",
-            "request body too large",
-        ));
     }
-    Ok(bytes)
+    Ok(bytes.freeze())
 }
 
 fn candidates(
@@ -358,6 +476,8 @@ async fn inference(
     req: Request<Incoming>,
     state: Arc<AppState>,
     inbound: Protocol,
+    path_model: Option<String>,
+    force_stream: bool,
 ) -> Response<BoxBody> {
     let cfg = state.config();
     if !inference_authorized(req.headers(), req.uri().query(), &cfg.server.auth_key) {
@@ -371,7 +491,7 @@ async fn inference(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let value: Value = match serde_json::from_slice(&body) {
+    let mut value: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {
             return error_json(
@@ -381,10 +501,42 @@ async fn inference(
             );
         }
     };
+    if !value.is_object() {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "request body must be a JSON object",
+        );
+    }
+    if let Some(model) = path_model {
+        value["model"] = json!(model);
+    }
+    if inbound == Protocol::Gemini {
+        value["stream"] = json!(force_stream);
+        if !value
+            .get("contents")
+            .and_then(Value::as_array)
+            .is_some_and(|a| {
+                !a.is_empty()
+                    && a.iter().all(|v| {
+                        v.get("parts")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty())
+                    })
+            })
+        {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "contents must contain at least one message with parts",
+            );
+        }
+    }
     let mut canonical = match inbound {
         Protocol::Chat => CanonicalRequest::from_chat(&value),
         Protocol::Messages => CanonicalRequest::from_messages(&value),
         Protocol::Responses => CanonicalRequest::from_responses(&value),
+        Protocol::Gemini => CanonicalRequest::from_gemini(&value),
     };
     if canonical.model.is_empty() {
         return error_json(
@@ -431,6 +583,14 @@ async fn inference(
             last_kind = "request".into();
             continue;
         };
+        if rx_providers::protocol_of(provider) != rx_providers::UpstreamProtocol::Gemini
+            && canonical.has_gemini_only_parts()
+        {
+            last_status = 400;
+            last_message = "this request contains native Gemini parts that cannot be converted to the selected upstream protocol".into();
+            last_kind = "request".into();
+            continue;
+        }
         let creds = rx_providers::credentials(provider);
         if creds.is_empty() {
             last_status = 400;
@@ -461,13 +621,14 @@ async fn inference(
             let target = rx_providers::build_target(provider, &secret, &cid);
             canonical.model = resolved_model.clone();
             let mut upstream_body = canonical.to_protocol(to_proto_protocol(target.protocol));
+            let upstream_url = target.inference_url(&resolved_model, canonical.stream);
             rx_core::middleware::apply_param_override(
                 &cfg.middleware.param_override.set,
                 &mut upstream_body,
             );
             let mut builder = state
                 .client
-                .post(&target.url)
+                .post(&upstream_url)
                 .timeout(std::time::Duration::from_secs(
                     cfg.guard.request_timeout_seconds.max(1),
                 ))
@@ -493,6 +654,7 @@ async fn inference(
                             resp,
                             inbound,
                             to_proto_protocol(target.protocol),
+                            canonical.stream,
                             &requested_model,
                             pid,
                             &resolved_model,
@@ -567,6 +729,7 @@ async fn finish_success(
     resp: reqwest::Response,
     inbound: Protocol,
     upstream: Protocol,
+    wants_stream: bool,
     requested_model: &str,
     provider_id: &str,
     upstream_model: &str,
@@ -582,6 +745,32 @@ async fn finish_success(
         .to_string();
     let is_sse = content_type.contains("text/event-stream");
 
+    let failed = |message: &str| {
+        record(
+            state,
+            &LedgerRow {
+                ts: chrono::Utc::now().timestamp(),
+                req_id: req_id.to_string(),
+                prov: provider_id.to_string(),
+                model: upstream_model.to_string(),
+                req: requested_model.to_string(),
+                ms: started.elapsed().as_millis() as u64,
+                st: 502,
+                attempt: tries,
+                tries,
+                failure_kind: "upstream".into(),
+                ..Default::default()
+            },
+        );
+        state.requests.fetch_add(1, Ordering::Relaxed);
+        let mut out = error_json(StatusCode::BAD_GATEWAY, "upstream_error", message);
+        out.headers_mut()
+            .insert("x-request-id", HeaderValue::from_str(req_id).unwrap());
+        out
+    };
+    if is_sse && !wants_stream {
+        return failed("upstream returned an event stream for a non-streaming request");
+    }
     if is_sse {
         return stream_success(
             Arc::clone(state),
@@ -600,21 +789,27 @@ async fn finish_success(
 
     let body = match crate::sse_forward::collect_limited(resp, 64 * 1024 * 1024).await {
         Ok(b) => b,
-        Err(e) => {
-            return error_json(StatusCode::BAD_GATEWAY, "gateway_error", &e);
-        }
+        Err(e) => return failed(&e),
     };
-    let parsed: Option<Value> = serde_json::from_slice(&body).ok();
-    let Some(v) = parsed else {
-        let mut out = Response::new(full_body(body));
-        *out.status_mut() = StatusCode::OK;
-        out.headers_mut().insert(
-            hyper::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json; charset=utf-8"),
+    let v: Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => return failed("upstream returned invalid JSON"),
+    };
+    if let Err(message) = rx_proto::response::validate_response(upstream, &v) {
+        return failed(&message);
+    }
+    if upstream == Protocol::Gemini
+        && inbound != Protocol::Gemini
+        && rx_proto::gemini::has_native_parts(&v)
+    {
+        return failed(
+            "native Gemini response parts cannot be converted; use the native Gemini endpoint",
         );
-        return out;
-    };
-    let canon = CanonicalResponse::from_protocol(upstream, &v);
+    }
+    let mut canon = CanonicalResponse::from_protocol(upstream, &v);
+    if canon.id.is_empty() {
+        canon.id = req_id.to_string();
+    }
     let out_value = canon.to_protocol(inbound, requested_model);
     let row = LedgerRow {
         ts: chrono::Utc::now().timestamp(),
@@ -643,7 +838,26 @@ async fn finish_success(
     state
         .tokens
         .fetch_add(canon.usage.totals(), Ordering::Relaxed);
-    let mut out = json_response(StatusCode::OK, &out_value);
+    let mut out = if wants_stream {
+        let mut bridge = StreamBridge::new(inbound, upstream, &canon.id, requested_model);
+        let wire: String = bridge
+            .complete(&canon)
+            .iter()
+            .map(SseEvent::to_wire)
+            .collect();
+        let mut out = Response::new(full_body(wire));
+        out.headers_mut().insert(
+            hyper::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        out.headers_mut().insert(
+            hyper::header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        );
+        out
+    } else {
+        json_response(StatusCode::OK, &out_value)
+    };
     out.headers_mut()
         .insert("x-request-id", HeaderValue::from_str(req_id).unwrap());
     out
@@ -674,7 +888,8 @@ async fn stream_success(
         let mut stream = resp.bytes_stream();
         let mut first_ms: Option<u64> = None;
         let mut failure = String::new();
-        while let Some(chunk) = stream.next().await {
+        let mut failure_kind = "network";
+        'chunks: while let Some(chunk) = stream.next().await {
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(e) => {
@@ -685,7 +900,11 @@ async fn stream_success(
             pending.extend_from_slice(&bytes);
             let valid = match std::str::from_utf8(&pending) {
                 Ok(_) => pending.len(),
-                Err(e) => e.valid_up_to(),
+                Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                Err(_) => {
+                    failure = "upstream event stream contains invalid UTF-8".into();
+                    break;
+                }
             };
             if valid == 0 {
                 continue;
@@ -693,14 +912,43 @@ async fn stream_success(
             let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
             pending.drain(..valid);
             for ev in parser.push(&text) {
-                emit(&mut bridge, &ev, &tx, &mut first_ms, started).await;
+                if !emit(&mut bridge, &ev, &tx, &mut first_ms, started).await {
+                    failure = "client disconnected".into();
+                    failure_kind = "cancelled";
+                    break 'chunks;
+                }
+                if let Some(error) = bridge.error() {
+                    failure = error.to_string();
+                    failure_kind = "upstream";
+                    break 'chunks;
+                }
             }
         }
-        if let Some(ev) = parser.finish() {
-            emit(&mut bridge, &ev, &tx, &mut first_ms, started).await;
+        if failure.is_empty() && !pending.is_empty() {
+            failure = "upstream event stream ended with incomplete UTF-8".into();
+        }
+        if failure.is_empty()
+            && let Some(ev) = parser.finish()
+        {
+            let _ = emit(&mut bridge, &ev, &tx, &mut first_ms, started).await;
+            if let Some(error) = bridge.error() {
+                failure = error.to_string();
+                failure_kind = "upstream";
+            }
+        }
+        if !failure.is_empty() && bridge.error().is_none() && failure_kind != "cancelled" {
+            for out in bridge.fail(&failure) {
+                let _ = tx.send(Ok(Frame::data(Bytes::from(out.to_wire())))).await;
+            }
         }
         for out in bridge.finish() {
             let _ = tx.send(Ok(Frame::data(Bytes::from(out.to_wire())))).await;
+        }
+        if failure.is_empty()
+            && let Some(error) = bridge.error()
+        {
+            failure = error.to_string();
+            failure_kind = "upstream";
         }
         let snap = bridge.response();
         let row = LedgerRow {
@@ -716,7 +964,13 @@ async fn stream_success(
             cw: snap.usage.cache_write,
             ms: started.elapsed().as_millis() as u64,
             ttft_ms: first_ms.unwrap_or(0),
-            st: if failure.is_empty() { 200 } else { 502 },
+            st: if failure.is_empty() {
+                200
+            } else if failure_kind == "cancelled" {
+                499
+            } else {
+                502
+            },
             attempt: tries,
             tries,
             usage_source: if snap.usage.input > 0 || snap.usage.output > 0 {
@@ -727,12 +981,15 @@ async fn stream_success(
             failure_kind: if failure.is_empty() {
                 String::new()
             } else {
-                "network".into()
+                failure_kind.into()
             },
             ..Default::default()
         };
         record(&state, &row);
         state.requests.fetch_add(1, Ordering::Relaxed);
+        state
+            .tokens
+            .fetch_add(snap.usage.totals(), Ordering::Relaxed);
     });
 
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -760,15 +1017,20 @@ async fn emit(
     tx: &tokio::sync::mpsc::Sender<Result<hyper::body::Frame<Bytes>, std::io::Error>>,
     first_ms: &mut Option<u64>,
     started: Instant,
-) {
+) -> bool {
     for out in bridge.push(ev) {
         if first_ms.is_none() {
             *first_ms = Some(started.elapsed().as_millis() as u64);
         }
-        let _ = tx
+        if tx
             .send(Ok(hyper::body::Frame::data(Bytes::from(out.to_wire()))))
-            .await;
+            .await
+            .is_err()
+        {
+            return false;
+        }
     }
+    true
 }
 
 async fn media_json(

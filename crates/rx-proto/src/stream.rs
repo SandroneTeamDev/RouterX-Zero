@@ -13,6 +13,7 @@ pub enum Delta {
         index: usize,
         id: String,
         name: String,
+        thought_signature: Option<String>,
     },
     ToolArgs {
         index: usize,
@@ -29,6 +30,7 @@ pub fn parse_delta(protocol: Protocol, ev: &SseEvent) -> Vec<Delta> {
         Protocol::Chat => parse_chat(ev),
         Protocol::Messages => parse_messages(ev),
         Protocol::Responses => parse_responses(ev),
+        Protocol::Gemini => crate::gemini::parse_delta(ev),
     }
 }
 
@@ -81,6 +83,7 @@ fn parse_chat(ev: &SseEvent) -> Vec<Delta> {
                             index,
                             id: id.to_string(),
                             name: name.to_string(),
+                            thought_signature: crate::gemini::thought_signature(c),
                         });
                     }
                     if let Some(a) = f.get("arguments").and_then(Value::as_str)
@@ -131,6 +134,7 @@ fn parse_messages(ev: &SseEvent) -> Vec<Delta> {
                 match b.get("type").and_then(Value::as_str).unwrap_or("") {
                     "tool_use" => out.push(Delta::ToolStart {
                         index,
+                        thought_signature: None,
                         id: b
                             .get("id")
                             .and_then(Value::as_str)
@@ -246,6 +250,7 @@ fn parse_responses(ev: &SseEvent) -> Vec<Delta> {
                 && item.get("type").and_then(Value::as_str) == Some("function_call")
             {
                 out.push(Delta::ToolStart {
+                    thought_signature: crate::gemini::thought_signature(item),
                     index: v.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize,
                     id: item
                         .get("call_id")
@@ -340,6 +345,8 @@ pub struct StreamBridge {
     finish_reason: String,
     next_block: usize,
     open_block: Option<(usize, BlockKind)>,
+    gemini_decoder: crate::gemini::GeminiStream,
+    error: Option<String>,
 }
 
 impl StreamBridge {
@@ -361,6 +368,8 @@ impl StreamBridge {
             finish_reason: String::new(),
             next_block: 0,
             open_block: None,
+            gemini_decoder: crate::gemini::GeminiStream::default(),
+            error: None,
         }
     }
 
@@ -371,31 +380,138 @@ impl StreamBridge {
             text: self.text.clone(),
             thinking: self.thinking.clone(),
             tool_calls: self.tool_calls.clone(),
-            finish_reason: if self.finish_reason.is_empty() {
-                "stop".into()
-            } else {
-                self.finish_reason.clone()
-            },
+            finish_reason: self.effective_finish(),
             usage: self.usage.clone(),
+            gemini: None,
         }
     }
 
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn native_gemini(&self) -> bool {
+        self.inbound == Protocol::Gemini && self.upstream == Protocol::Gemini
+    }
+
     pub fn push(&mut self, ev: &SseEvent) -> Vec<SseEvent> {
+        if self.done {
+            return Vec::new();
+        }
+        let native = self.native_gemini();
+        let deltas = if self.upstream == Protocol::Gemini {
+            if ev.is_done() && !self.gemini_decoder.completed() {
+                return self.fail("Gemini event stream ended before a completion result");
+            }
+            if !native
+                && serde_json::from_str::<Value>(&ev.data)
+                    .is_ok_and(|value| crate::gemini::has_native_parts(&value))
+            {
+                return self.fail("native Gemini response parts cannot be converted; use the native Gemini endpoint");
+            }
+            if !ev.is_done() && serde_json::from_str::<Value>(&ev.data).is_err() {
+                return self.fail("invalid JSON in Gemini event stream");
+            }
+            self.gemini_decoder.push(ev)
+        } else {
+            parse_delta(self.upstream, ev)
+        };
         let mut out = Vec::new();
-        for d in parse_delta(self.upstream, ev) {
-            self.apply(d, &mut out);
+        for delta in deltas {
+            self.apply(delta, &mut out);
+            if self.done {
+                break;
+            }
+        }
+        if native {
+            if ev.is_done() {
+                return Vec::new();
+            }
+            if let Ok(mut value) = serde_json::from_str::<Value>(&ev.data) {
+                if value.get("modelVersion").is_some() {
+                    value["modelVersion"] = json!(self.model);
+                }
+                let mut event = ev.clone();
+                event.data = value.to_string();
+                return vec![event];
+            }
+        }
+        out
+    }
+
+    pub fn complete(&mut self, response: &CanonicalResponse) -> Vec<SseEvent> {
+        if self.done {
+            return Vec::new();
+        }
+        self.gemini_decoder.mark_completed();
+        if self.native_gemini()
+            && let Some(value) = &response.gemini
+        {
+            let out = self.push(&SseEvent::data(value.to_string()));
+            self.finish();
+            return out;
+        }
+        let mut out = Vec::new();
+        self.apply(Delta::Usage(response.usage.clone()), &mut out);
+        self.apply(Delta::Thinking(response.thinking.clone()), &mut out);
+        self.apply(Delta::Text(response.text.clone()), &mut out);
+        for (index, call) in response.tool_calls.iter().enumerate() {
+            self.apply(
+                Delta::ToolStart {
+                    index,
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    thought_signature: call.thought_signature.clone(),
+                },
+                &mut out,
+            );
+            self.apply(
+                Delta::ToolArgs {
+                    index,
+                    args: call.arguments.clone(),
+                },
+                &mut out,
+            );
+        }
+        self.apply(Delta::Finish(response.finish_reason.clone()), &mut out);
+        out.extend(self.finish());
+        out
+    }
+
+    pub fn fail(&mut self, message: &str) -> Vec<SseEvent> {
+        let mut out = Vec::new();
+        if !self.done {
+            self.apply(Delta::Error(message.to_string()), &mut out);
         }
         out
     }
 
     pub fn finish(&mut self) -> Vec<SseEvent> {
+        if !self.done && self.upstream == Protocol::Gemini && !self.gemini_decoder.completed() {
+            return self.fail("Gemini event stream ended before a completion result");
+        }
         let mut out = Vec::new();
         if !self.done {
             self.done = true;
-            self.close_block(&mut out);
-            self.emit_end(&mut out);
+            if !self.native_gemini() {
+                self.ensure_started(&mut out);
+                self.close_block(&mut out);
+                self.emit_end(&mut out);
+            }
         }
         out
+    }
+
+    fn effective_finish(&self) -> String {
+        if (self.finish_reason.is_empty() || self.finish_reason == "stop")
+            && !self.tool_calls.is_empty()
+        {
+            "tool_calls".into()
+        } else if self.finish_reason.is_empty() {
+            "stop".into()
+        } else {
+            self.finish_reason.clone()
+        }
     }
 
     fn ensure_started(&mut self, out: &mut Vec<SseEvent>) {
@@ -443,6 +559,7 @@ impl StreamBridge {
                 });
                 out.push(SseEvent::named("response.created", ev.to_string()));
             }
+            Protocol::Gemini => {}
         }
     }
 
@@ -508,6 +625,9 @@ impl StreamBridge {
                             ev.to_string(),
                         ));
                     }
+                    Protocol::Gemini => {
+                        out.push(SseEvent::data(json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":t}]}}]}).to_string()));
+                    }
                 }
             }
             Delta::Thinking(t) => {
@@ -561,9 +681,17 @@ impl StreamBridge {
                             ev.to_string(),
                         ));
                     }
+                    Protocol::Gemini => {
+                        out.push(SseEvent::data(json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":t,"thought":true}]}}]}).to_string()));
+                    }
                 }
             }
-            Delta::ToolStart { index, id, name } => {
+            Delta::ToolStart {
+                index,
+                id,
+                name,
+                thought_signature,
+            } => {
                 self.ensure_started(out);
                 let ti = match self.tool_map.get(&index) {
                     Some(v) => *v,
@@ -575,6 +703,7 @@ impl StreamBridge {
                             id: id.clone(),
                             name: name.clone(),
                             arguments: String::new(),
+                            thought_signature: thought_signature.clone(),
                         });
                         v
                     }
@@ -585,9 +714,12 @@ impl StreamBridge {
                 if !name.is_empty() {
                     self.tool_calls[ti].name = name.clone();
                 }
+                if thought_signature.is_some() {
+                    self.tool_calls[ti].thought_signature = thought_signature;
+                }
                 match self.inbound {
                     Protocol::Chat => {
-                        let chunk = json!({
+                        let mut chunk = json!({
                             "id": self.id,
                             "object": "chat.completion.chunk",
                             "created": self.created,
@@ -603,6 +735,10 @@ impl StreamBridge {
                                 "finish_reason": null
                             }]
                         });
+                        crate::gemini::set_thought_signature(
+                            &mut chunk["choices"][0]["delta"]["tool_calls"][0],
+                            self.tool_calls[ti].thought_signature.as_deref(),
+                        );
                         out.push(SseEvent::data(chunk.to_string()));
                     }
                     Protocol::Messages => {
@@ -623,7 +759,7 @@ impl StreamBridge {
                         self.open_block = Some((idx, BlockKind::Tool(ti)));
                     }
                     Protocol::Responses => {
-                        let ev = json!({
+                        let mut ev = json!({
                             "type": "response.output_item.added",
                             "output_index": ti + 1,
                             "item": {
@@ -634,11 +770,16 @@ impl StreamBridge {
                                 "arguments": ""
                             }
                         });
+                        crate::gemini::set_thought_signature(
+                            &mut ev["item"],
+                            self.tool_calls[ti].thought_signature.as_deref(),
+                        );
                         out.push(SseEvent::named(
                             "response.output_item.added",
                             ev.to_string(),
                         ));
                     }
+                    Protocol::Gemini => {}
                 }
             }
             Delta::ToolArgs { index, args } => {
@@ -698,6 +839,7 @@ impl StreamBridge {
                             ev.to_string(),
                         ));
                     }
+                    Protocol::Gemini => {}
                 }
             }
             Delta::Usage(u) => {
@@ -717,6 +859,7 @@ impl StreamBridge {
                 }
             }
             Delta::Error(msg) => {
+                self.error = Some(msg.clone());
                 self.ensure_started(out);
                 self.close_block(out);
                 if self.inbound == Protocol::Messages {
@@ -729,6 +872,10 @@ impl StreamBridge {
                         "response": {"id": self.id, "status": "failed", "error": {"message": msg}}
                     });
                     out.push(SseEvent::named("response.failed", ev.to_string()));
+                } else if self.inbound == Protocol::Gemini {
+                    out.push(SseEvent::data(
+                        json!({"error":{"code":500,"message":msg,"status":"INTERNAL"}}).to_string(),
+                    ));
                 } else {
                     out.push(SseEvent::data(
                         json!({"error": {"message": msg, "type": "api_error"}}).to_string(),
@@ -748,15 +895,7 @@ impl StreamBridge {
     }
 
     fn emit_end(&mut self, out: &mut Vec<SseEvent>) {
-        let finish = if self.finish_reason.is_empty() {
-            if self.tool_calls.is_empty() {
-                "stop".to_string()
-            } else {
-                "tool_calls".to_string()
-            }
-        } else {
-            self.finish_reason.clone()
-        };
+        let finish = self.effective_finish();
         self.finish_reason = finish.clone();
         match self.inbound {
             Protocol::Chat => {
@@ -795,7 +934,12 @@ impl StreamBridge {
                 let ev = json!({
                     "type": "message_delta",
                     "delta": {"stop_reason": stop_reason, "stop_sequence": null},
-                    "usage": {"output_tokens": self.usage.output}
+                    "usage": {
+                        "input_tokens": self.usage.input,
+                        "output_tokens": self.usage.output,
+                        "cache_read_input_tokens": self.usage.cache_read,
+                        "cache_creation_input_tokens": self.usage.cache_write
+                    }
                 });
                 out.push(SseEvent::named("message_delta", ev.to_string()));
                 out.push(SseEvent::named(
@@ -807,6 +951,20 @@ impl StreamBridge {
                 let resp = self.response().to_responses(&self.model);
                 let ev = json!({"type": "response.completed", "response": resp});
                 out.push(SseEvent::named("response.completed", ev.to_string()));
+            }
+            Protocol::Gemini => {
+                let parts: Vec<Value> = self
+                    .tool_calls
+                    .iter()
+                    .map(crate::gemini::tool_part)
+                    .collect();
+                let event = json!({
+                    "candidates": [{"index": 0, "content": {"role": "model", "parts": parts}, "finishReason": crate::gemini::native_finish(&finish)}],
+                    "usageMetadata": crate::gemini::native_usage(&self.usage),
+                    "modelVersion": self.model,
+                    "responseId": self.id
+                });
+                out.push(SseEvent::data(event.to_string()));
             }
         }
     }
@@ -894,6 +1052,35 @@ mod tests {
         assert!(out.iter().any(|e| e.data.contains("\"content\":\"yo\"")));
         assert!(out.iter().any(|e| e.data == "[DONE]"));
         assert_eq!(b.response().usage.input, 4);
+    }
+
+    #[test]
+    fn gemini_sse_maps_text_tools_usage_and_finish() {
+        let mut bridge =
+            StreamBridge::new(Protocol::Chat, Protocol::Gemini, "g1", "gemini-2.5-flash");
+        let out = bridge.push(&ev(r#"{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"id":"f1","name":"lookup","args":{"q":1}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}"#));
+        let text = out
+            .iter()
+            .map(|event| event.data.as_str())
+            .collect::<String>();
+        assert!(text.contains("hi"));
+        assert!(text.contains("lookup"));
+        assert!(text.contains("tool_calls"));
+        assert_eq!(bridge.response().usage.input, 4);
+        assert_eq!(bridge.response().tool_calls[0].arguments, "{\"q\":1}");
+    }
+
+    #[test]
+    fn gemini_inbound_stream_uses_native_chunks() {
+        let mut bridge =
+            StreamBridge::new(Protocol::Gemini, Protocol::Chat, "g1", "gemini-2.5-flash");
+        let out = bridge.push(&ev(r#"{"choices":[{"delta":{"content":"hello"}}]}"#));
+        assert!(
+            out.iter()
+                .any(|event| event.data.contains("\"text\":\"hello\""))
+        );
+        let end = bridge.finish();
+        assert!(end.iter().any(|event| event.data.contains("finishReason")));
     }
 
     #[test]

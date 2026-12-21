@@ -13,15 +13,15 @@ pub struct Usage {
 
 impl Usage {
     pub fn totals(&self) -> u64 {
-        self.input + self.output
+        self.input.saturating_add(self.output)
     }
 
     pub fn add(&mut self, other: &Usage) {
-        self.input += other.input;
-        self.output += other.output;
-        self.cache_read += other.cache_read;
-        self.cache_write += other.cache_write;
-        self.reasoning += other.reasoning;
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.reasoning = self.reasoning.saturating_add(other.reasoning);
     }
 }
 
@@ -30,6 +30,7 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
+    pub thought_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -41,6 +42,7 @@ pub struct CanonicalResponse {
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: String,
     pub usage: Usage,
+    pub gemini: Option<Value>,
 }
 
 impl CanonicalResponse {
@@ -68,6 +70,7 @@ impl CanonicalResponse {
                     for c in calls {
                         let f = c.get("function").unwrap_or(c);
                         r.tool_calls.push(ToolCall {
+                            thought_signature: crate::gemini::thought_signature(c),
                             id: c
                                 .get("id")
                                 .and_then(Value::as_str)
@@ -129,6 +132,7 @@ impl CanonicalResponse {
                         }
                     }
                     "tool_use" => r.tool_calls.push(ToolCall {
+                        thought_signature: None,
                         id: b
                             .get("id")
                             .and_then(Value::as_str)
@@ -204,6 +208,7 @@ impl CanonicalResponse {
                         }
                     }
                     "function_call" => r.tool_calls.push(ToolCall {
+                        thought_signature: crate::gemini::thought_signature(it),
                         id: it
                             .get("call_id")
                             .and_then(Value::as_str)
@@ -257,6 +262,7 @@ impl CanonicalResponse {
             Protocol::Chat => Self::from_chat(v),
             Protocol::Messages => Self::from_messages(v),
             Protocol::Responses => Self::from_responses(v),
+            Protocol::Gemini => Self::from_gemini(v),
         }
     }
 
@@ -272,11 +278,13 @@ impl CanonicalResponse {
                 .tool_calls
                 .iter()
                 .map(|c| {
-                    json!({
+                    let mut call = json!({
                         "id": c.id,
                         "type": "function",
                         "function": {"name": c.name, "arguments": c.arguments}
-                    })
+                    });
+                    crate::gemini::set_thought_signature(&mut call, c.thought_signature.as_deref());
+                    call
                 })
                 .collect();
             message["tool_calls"] = json!(calls);
@@ -343,6 +351,9 @@ impl CanonicalResponse {
 
     pub fn to_responses(&self, model: &str) -> Value {
         let mut output: Vec<Value> = Vec::new();
+        if !self.thinking.is_empty() {
+            output.push(json!({"type": "reasoning", "id": format!("rs_{}", self.id), "summary": [{"type": "summary_text", "text": self.thinking}]}));
+        }
         if !self.text.is_empty() || self.tool_calls.is_empty() {
             output.push(json!({
                 "type": "message",
@@ -353,13 +364,15 @@ impl CanonicalResponse {
             }));
         }
         for c in &self.tool_calls {
-            output.push(json!({
+            let mut call = json!({
                 "type": "function_call",
                 "call_id": c.id,
                 "name": c.name,
                 "arguments": c.arguments,
                 "status": "completed"
-            }));
+            });
+            crate::gemini::set_thought_signature(&mut call, c.thought_signature.as_deref());
+            output.push(call);
         }
         let status = if self.finish_reason == "length" {
             "incomplete"
@@ -388,7 +401,64 @@ impl CanonicalResponse {
             Protocol::Chat => self.to_chat(model),
             Protocol::Messages => self.to_messages(model),
             Protocol::Responses => self.to_responses(model),
+            Protocol::Gemini => self.to_gemini(model),
         }
+    }
+}
+
+pub fn validate_response(protocol: Protocol, value: &Value) -> Result<(), String> {
+    if let Some(error) = value.get("error") {
+        return Err(error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("upstream returned an error")
+            .to_string());
+    }
+    let valid = match protocol {
+        Protocol::Chat => value
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|a| {
+                a.first()
+                    .is_some_and(|choice| choice.get("message").is_some_and(Value::is_object))
+            }),
+        Protocol::Messages => value.get("content").and_then(Value::as_array).is_some(),
+        Protocol::Responses => {
+            value.get("output").and_then(Value::as_array).is_some()
+                && value.get("status").and_then(Value::as_str) != Some("failed")
+        }
+        Protocol::Gemini => {
+            value
+                .get("candidates")
+                .and_then(Value::as_array)
+                .is_some_and(|a| {
+                    !a.is_empty()
+                        && a.iter().all(|candidate| {
+                            candidate
+                                .get("content")
+                                .and_then(|c| c.get("parts"))
+                                .is_some_and(Value::is_array)
+                                || candidate
+                                    .get("finishReason")
+                                    .or_else(|| candidate.get("finish_reason"))
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| {
+                                        !s.is_empty() && s != "FINISH_REASON_UNSPECIFIED"
+                                    })
+                        })
+                })
+                || value
+                    .get("promptFeedback")
+                    .or_else(|| value.get("prompt_feedback"))
+                    .and_then(|p| p.get("blockReason").or_else(|| p.get("block_reason")))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty() && s != "BLOCK_REASON_UNSPECIFIED")
+        }
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("upstream returned an invalid completion response".into())
     }
 }
 
@@ -471,7 +541,8 @@ mod tests {
         assert_eq!(out["content"][0]["type"], "thinking");
         assert_eq!(out["content"][1]["text"], "hi");
         let out = r.to_responses("m");
-        assert_eq!(out["output"][0]["content"][0]["text"], "hi");
+        assert_eq!(out["output"][0]["summary"][0]["text"], "think");
+        assert_eq!(out["output"][1]["content"][0]["text"], "hi");
     }
 
     #[test]
@@ -508,6 +579,33 @@ mod tests {
         assert_eq!(r.text, "yo");
         assert_eq!(r.usage.input, 3);
         assert_eq!(r.to_messages("m")["content"][0]["text"], "yo");
+    }
+
+    #[test]
+    fn gemini_response_and_usage_roundtrip() {
+        let value = json!({
+            "responseId": "g1",
+            "modelVersion": "gemini-2.5-flash",
+            "candidates": [{"content": {"role": "model", "parts": [
+                {"text": "thinking", "thought": true},
+                {"text": "answer"},
+                {"functionCall": {"id": "f1", "name": "lookup", "args": {"q": 1}}}
+            ]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 8, "candidatesTokenCount": 4, "thoughtsTokenCount": 2, "cachedContentTokenCount": 3, "totalTokenCount": 14}
+        });
+        let response = CanonicalResponse::from_gemini(&value);
+        assert_eq!(response.text, "answer");
+        assert_eq!(response.thinking, "thinking");
+        assert_eq!(response.tool_calls[0].name, "lookup");
+        assert_eq!(response.usage.input, 8);
+        assert_eq!(response.usage.cache_read, 3);
+        let output = response.to_gemini("gemini-2.5-flash");
+        assert_eq!(
+            output["candidates"][0]["content"]["parts"][2]["functionCall"]["args"]["q"],
+            1
+        );
+        assert_eq!(output["usageMetadata"]["totalTokenCount"], 14);
+        assert_eq!(response.usage.output, 6);
     }
 
     #[test]
