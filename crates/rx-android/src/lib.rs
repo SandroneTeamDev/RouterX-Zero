@@ -1,6 +1,8 @@
 //! RouterX-Zero Android shell: Slint app behind android-activity.
 
+#[cfg(target_os = "android")]
 use rx_ui::MainWindow;
+#[cfg(target_os = "android")]
 use rx_ui::slint;
 
 #[cfg(target_os = "android")]

@@ -24,8 +24,8 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
             libegl1-mesa-dev libgl1-mesa-dev pkg-config libfontconfig1-dev
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p rx-core -p rx-proto -p rx-secure -p rx-providers -p rx-gateway -p rx-cli --all-targets -- -D warnings
-      - run: cargo test -p rx-core -p rx-proto -p rx-secure -p rx-providers -p rx-gateway -p rx-cli
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --all-targets
 
   desktop:
     runs-on: ubuntu-24.04
